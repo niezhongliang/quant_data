@@ -2,6 +2,21 @@
 
 > T型架构: Parquet 冷存储 + DuckDB 热服务层
 
+## 📚 目录
+
+- [快速命令参考](#-快速命令参考)
+- [架构设计](#架构设计)
+- [目录结构](#目录结构)
+- [快速开始](#快速开始)
+- [🔗 跨仓库调用（重要）](#-跨仓库调用重要) ⭐
+- [核心优势](#核心优势)
+- [API 示例](#api-示例)
+- [数据更新策略](#数据更新策略)
+- [关键设计决策](#关键设计决策)
+- [常见问题](#常见问题)
+
+---
+
 ## 🚀 快速命令参考
 
 ```bash
@@ -17,8 +32,9 @@ python scripts/update_etf_data.py
 # 4️⃣ 启动看板
 streamlit run dashboard/app.py
 
-# 5️⃣ 测试系统
-python scripts/test_system.py
+# 5️⃣ 在策略仓库安装（重要）
+cd /home/niez01/Documents/projects/dev/quant
+pip install -e /home/niez01/Documents/projects/dev/data
 ```
 
 ---
@@ -28,14 +44,17 @@ python scripts/test_system.py
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                    应用层 (Application)                       │
-│  ┌─────────────┐    ┌─────────────┐    ┌─────────────┐      │
-│  │  Streamlit  │    │  飞书同步    │    │   策略回测   │      │
-│  └──────┬──────┘    └──────┬──────┘    └──────┬──────┘      │
-└─────────┼──────────────────┼──────────────────┼─────────────┘
-          │                  │                  │
-┌─────────┴──────────────────┴──────────────────┴─────────────┐
-│                   数据服务层 (DataService)                    │
-│              统一 SQL 查询接口，毫秒级响应                      │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐          │
+│  │  策略仓库    │  │  Streamlit  │  │  飞书推送    │          │
+│  │   (quant)   │  │   看板      │  │             │          │
+│  └──────┬──────┘  └──────┬──────┘  └──────┬──────┘          │
+└─────────┼────────────────┼────────────────┼─────────────────┘
+          │                │                │
+          └────────────────┴────────────────┘
+                          │
+┌─────────────────────────┴───────────────────────────────────┐
+│              数据服务层 (QuantDataClient)                     │
+│         统一 API 接口，毫秒级响应，自动连接 DuckDB              │
 └─────────────────────────────┬───────────────────────────────┘
                               │
 ┌─────────────────────────────┴───────────────────────────────┐
@@ -54,22 +73,30 @@ python scripts/test_system.py
 
 ```
 data/
-├── config/                 # 配置文件
+├── client.py              # 🔥 跨仓库调用接口（重要）
+├── __init__.py            # 包入口
+├── pyproject.toml         # Python 包配置
+├── config/                # 配置文件
 │   └── settings.py
-├── core/                   # 核心模块
+├── core/                  # 核心模块
 │   ├── fetcher.py         # 数据获取防腐层 (AkShare封装)
 │   ├── cleaner.py         # 数据清洗
 │   └── storage.py         # 存储管理 (Parquet + DuckDB)
-├── services/               # 服务层
-│   ├── data_service.py    # 数据查询服务 (供 Streamlit 使用)
+├── services/              # 服务层
+│   ├── data_service.py    # 数据查询服务
 │   └── feishu_sync.py     # 飞书同步
-├── dashboard/              # Streamlit 前端
+├── dashboard/             # Streamlit 前端
 │   └── app.py
-├── scripts/                # 自动化脚本
+├── scripts/               # 自动化脚本
 │   ├── update_offline_data.py  # A股离线数据更新
 │   ├── update_etf_data.py      # ETF在线数据更新
 │   └── migrate_from_quant.py   # 从旧系统迁移数据
-├── data/                   # 数据落地 (自动创建)
+├── examples/              # 使用示例
+│   └── usage_in_strategy.py    # 策略代码示例
+├── docs/                  # 文档
+│   ├── cross_repo_usage.md     # 跨仓库使用指南
+│   └── feishu_setup.md         # 飞书配置指南
+├── data/                  # 数据落地 (自动创建)
 │   ├── raw/               # 原始数据
 │   ├── warehouse/         # Parquet 仓库
 │   └── master.duckdb      # DuckDB 数据库
@@ -270,3 +297,211 @@ A: 参考 `update_offline_data.py`，修改快照目录路径和表名即可。�
 
 **Q: 如何查看数据是否更新成功？**  
 A: 启动 Streamlit 看板 (`streamlit run dashboard/app.py`)，查看"数据管理"页面的统计信息。
+
+---
+
+## 🔗 跨仓库调用（重要）
+
+### 设计理念
+
+**数据层与策略层解耦**，实现：
+- ✅ 数据更新与策略开发完全分离
+- ✅ 统一的数据查询接口
+- ✅ 多个策略仓库互不影响
+- ✅ 自动连接 DuckDB，毫秒级查询
+
+### 架构图
+
+```
+┌─────────────────────────────────────────────────────────┐
+│  策略仓库 (quant)                                          │
+│  ├── find_trend_reversal.py                              │
+│  ├── ma_cross_strategy.py                                │
+│  └── ...                                                  │
+└──────────────────┬──────────────────────────────────────┘
+                   │ from quant_data.client import get_client
+                   ↓
+┌─────────────────────────────────────────────────────────┐
+│  数据仓库 (data) - Python Package                         │
+│  ├── client.py          ← 统一查询接口                     │
+│  ├── services/                                           │
+│  └── data/master.duckdb  ← 数据存储                       │
+└─────────────────────────────────────────────────────────┘
+```
+
+### 快速开始（3步）
+
+#### 第1步：在策略仓库安装数据包
+
+```bash
+# 开发模式安装（代码修改立即生效）
+cd /home/niez01/Documents/projects/dev/quant
+pip install -e /home/niez01/Documents/projects/dev/data
+```
+
+#### 第2步：在策略代码中使用
+
+**之前（读取 pkl 文件）：**
+```python
+# 需要知道文件路径、手动读取
+pkl_path = "/path/to/cache/1d_adjusted/000001.pkl"
+df = pd.read_pickle(pkl_path)
+```
+
+**现在（一行代码）：**
+```python
+from quant_data.client import get_client
+
+client = get_client()
+df = client.get_price("000001", start="2024-01-01", end="2024-12-31")
+```
+
+#### 第3步：运行策略
+
+```bash
+python quant/scripts/ana/find_trend_reversal.py
+```
+
+数据自动从 DuckDB 查询，无需配置！
+
+### API 完整示例
+
+```python
+from quant_data.client import QuantDataClient
+
+# 方式1：使用 with 语句（推荐）
+with QuantDataClient() as client:
+    # 获取股票数据
+    df = client.get_price("000001", start="2024-01-01", end="2024-12-31")
+    
+    # 获取最新价格
+    latest = client.get_latest_price("000001")
+    
+    # 获取股票池（流动性筛选）
+    universe = client.get_universe(min_amount=2e7)
+    
+    # 批量获取
+    batch_df = client.get_batch_price(["000001", "000002"], "2024-01-01", "2024-12-31")
+    
+    # 获取 ETF
+    etf_df = client.get_etf_price("159920", start="2024-01-01")
+    
+    # 高级：SQL 查询
+    result = client.query("""
+        SELECT symbol, AVG(close) as avg_price
+        FROM v_stock_daily
+        WHERE trade_date >= '2024-01-01'
+        GROUP BY symbol
+        LIMIT 10
+    """)
+
+# 方式2：使用全局单例（更简洁）
+from quant_data.client import get_client
+
+client = get_client()
+df = client.get_price("000001")  # 自动使用最新数据
+```
+
+### 策略代码示例
+
+```python
+# /home/niez01/Documents/projects/dev/quant/quant/scripts/ana/find_trend_reversal.py
+
+from quant_data.client import get_client
+import pandas as pd
+
+def analyze_trend_reversal(symbols: list, lookback: int = 60):
+    """分析趋势反转信号"""
+    client = get_client()
+    results = []
+    
+    for symbol in symbols:
+        # 获取数据（自动从 DuckDB 查询，毫秒级）
+        df = client.get_price(
+            symbol=symbol,
+            start=(pd.Timestamp.now() - pd.Timedelta(days=lookback)).strftime("%Y-%m-%d")
+        )
+        
+        if df.empty:
+            continue
+        
+        # 你的策略逻辑
+        if detect_reversal(df):
+            results.append({
+                "symbol": symbol,
+                "price": df["close"].iloc[-1]
+            })
+    
+    return results
+
+# 使用
+if __name__ == "__main__":
+    client = get_client()
+    
+    # 获取股票池
+    universe = client.get_universe(min_amount=2e7)
+    
+    # 分析
+    signals = analyze_trend_reversal(universe[:100])
+    print(f"发现 {len(signals)} 个反转信号")
+```
+
+### 兼容 Backtrader
+
+```python
+import backtrader as bt
+from quant_data.client import get_client
+
+# 获取数据
+client = get_client()
+df = client.get_price("000001", start="2024-01-01", end="2024-12-31")
+
+# 转换为 backtrader 数据源
+data = bt.feeds.PandasData(dataname=df)
+
+# 运行回测
+cerebro = bt.Cerebro()
+cerebro.adddata(data)
+cerebro.addstrategy(MyStrategy)
+cerebro.run()
+```
+
+### 数据更新流程
+
+**数据层（每日自动运行）：**
+```bash
+cd /home/niez01/Documents/projects/dev/data
+
+# 更新 A股
+python scripts/update_offline_data.py --notify
+
+# 更新 ETF
+python scripts/update_etf_data.py --notify
+```
+
+**策略层（无需改动）：**
+```python
+# 策略代码自动使用最新数据，完全无感知！
+from quant_data.client import get_client
+
+client = get_client()
+df = client.get_price("000001")  # 查询到最新数据
+```
+
+### 核心优势
+
+| 维度 | 之前 | 现在 |
+|------|------|------|
+| **数据获取** | 读取 pkl 文件，需解析 | 一行代码获取 |
+| **数据更新** | 手动同步文件 | 自动后台更新 |
+| **性能** | 加载全量到内存 | DuckDB 毫秒级查询 |
+| **维护** | 每个仓库处理数据 | 数据层集中管理 |
+| **扩展** | 难以添加新数据源 | 统一扩展 |
+
+### 更多文档
+
+详细使用文档请查看：
+- 📖 [跨仓库调用指南](docs/cross_repo_usage.md)
+- 💡 [使用示例代码](examples/usage_in_strategy.py)
+
+---
