@@ -44,5 +44,8 @@ Repository = "https://github.com/niezhongliang/quant_data.git"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["core*", "services*", "config*"]
-exclude = ["scripts*", "dashboard*", "docs*", "data*"]
+include = ["core", "services", "config"]
+exclude = ["scripts", "dashboard", "docs", "data", "examples", "tests"]
+
+[tool.setuptools]
+py-modules = ["client"]

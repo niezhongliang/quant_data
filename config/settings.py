@@ -11,7 +11,8 @@ DATA_ROOT = PROJECT_ROOT / "data"
 # 数据分层目录
 RAW_DIR = DATA_ROOT / "raw"           # 原始数据
 WAREHOUSE_DIR = DATA_ROOT / "warehouse"  # 清洗后的历史数据 (Parquet)
-DUCKDB_PATH = DATA_ROOT / "master.duckdb"  # 核心数据库文件
+DUCKDB_PATH = DATA_ROOT / "master.duckdb"  # 核心数据库文件（写入）
+DUCKDB_READONLY_PATH = DATA_ROOT / "master_readonly.duckdb"  # 只读副本（查询）
 
 # 关联的 quant 项目缓存 (可选: 从现有数据迁移)
 QUANT_CACHE_DIR = Path(RAW_DIR)

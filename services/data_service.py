@@ -22,9 +22,16 @@ class DataService:
     封装 DuckDB 查询，提供业务级别的数据访问方法
     """
     
-    def __init__(self, storage: Optional[StorageManager] = None):
+    def __init__(self, storage: Optional[StorageManager] = None, read_only: bool = True):
+        """
+        初始化数据服务
+        
+        Args:
+            storage: StorageManager 实例
+            read_only: 是否使用只读模式（默认True，避免锁冲突）
+        """
         if storage is None:
-            storage = StorageManager(WAREHOUSE_DIR, DUCKDB_PATH)
+            storage = StorageManager(WAREHOUSE_DIR, DUCKDB_PATH, read_only=read_only)
         self.storage = storage
     
     def close(self):

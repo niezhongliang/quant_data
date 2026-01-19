@@ -1,11 +1,15 @@
 """
-示例：在策略仓库中使用 quant_data 客户端
+示例：在策略仓库中使用 quant-data 客户端
 演示如何从其他仓库调用数据层
+
+⚠️ 前提：需要先在策略仓库安装此包
+cd /home/niez01/Documents/projects/dev/quant
+pip install -e /home/niez01/Documents/projects/dev/quant_data
 """
 
 # ==================== 示例1：基础用法 ====================
 
-from quant_data.client import QuantDataClient
+from client import QuantDataClient
 
 # 方式A：使用 with 语句（推荐，自动关闭连接）
 with QuantDataClient() as client:
@@ -21,7 +25,7 @@ with QuantDataClient() as client:
 
 # ==================== 示例2：批量处理 ====================
 
-from quant_data.client import get_client
+from client import get_client
 import pandas as pd
 
 # 使用全局单例（更简洁）
@@ -97,7 +101,7 @@ class MyStrategy(bt.Strategy):
 
 
 # 获取数据并转换为 backtrader 格式
-from quant_data.client import get_client
+from client import get_client
 
 client = get_client()
 df = client.get_price("000001", start="2024-01-01", end="2024-12-31")
@@ -170,10 +174,10 @@ print(correlation)
 
 安装方法：
 cd /home/niez01/Documents/projects/dev/quant
-pip install -e /home/niez01/Documents/projects/dev/data
+pip install -e /home/niez01/Documents/projects/dev/quant_data
 
 然后在策略代码中：
-from quant_data.client import get_client
+from client import get_client
 client = get_client()
 df = client.get_price("000001")
 """

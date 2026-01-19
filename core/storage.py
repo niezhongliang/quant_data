@@ -22,10 +22,12 @@ class StorageManager:
     def __init__(
         self,
         warehouse_dir: Union[str, Path],
-        duckdb_path: Union[str, Path]
+        duckdb_path: Union[str, Path],
+        read_only: bool = False
     ):
         self.warehouse_dir = Path(warehouse_dir)
         self.duckdb_path = Path(duckdb_path)
+        self.read_only = read_only
         self._conn = None
         
         # 确保目录存在
@@ -39,12 +41,30 @@ class StorageManager:
         if self._conn is None:
             try:
                 import duckdb
-                self._conn = duckdb.connect(str(self.duckdb_path))
-                logger.info(f"DuckDB 连接已建立: {self.duckdb_path}")
+                self._conn = duckdb.connect(
+                    str(self.duckdb_path), 
+                    read_only=self.read_only
+                )
+                mode = "只读" if self.read_only else "读写"
+                logger.info(f"DuckDB 连接已建立 ({mode}): {self.duckdb_path}")
             except ImportError:
                 logger.error("duckdb 未安装，请执行: pip install duckdb")
                 raise
         return self._conn
+    
+    @staticmethod
+    def get_readonly_connection(duckdb_path: Union[str, Path]):
+        """
+        获取临时只读连接（用完即关，避免锁）
+        
+        推荐用于查询操作，避免阻塞写入
+        
+        Example:
+            with StorageManager.get_readonly_connection(db_path) as conn:
+                df = conn.execute("SELECT * FROM v_stock_daily").fetchdf()
+        """
+        import duckdb
+        return duckdb.connect(str(duckdb_path), read_only=True)
     
     def close(self):
         """关闭 DuckDB 连接"""
@@ -80,6 +100,9 @@ class StorageManager:
         table_dir = self.warehouse_dir / table_name
         table_dir.mkdir(parents=True, exist_ok=True)
         
+        # 确定去重键（用于数据更新时覆盖旧记录）
+        dedup_keys = ["trade_date", "symbol"] if "symbol" in df.columns else ["trade_date"]
+        
         if partition_by and partition_by in df.columns:
             # 分区写入
             for partition_value, group_df in df.groupby(partition_by):
@@ -89,7 +112,15 @@ class StorageManager:
                 
                 if mode == "append" and file_path.exists():
                     existing = pd.read_parquet(file_path)
-                    group_df = pd.concat([existing, group_df]).drop_duplicates()
+                    # 合并数据，保留最新的记录（后来的覆盖之前的）
+                    combined = pd.concat([existing, group_df], ignore_index=True)
+                    # 按去重键排序后，保留最后一条（最新的）
+                    group_df = combined.drop_duplicates(subset=dedup_keys, keep="last")
+                    logger.debug(f"去重: {len(combined)} -> {len(group_df)} 条")
+                
+                # 确保分区列类型一致（避免 dictionary 类型）
+                if partition_by in group_df.columns:
+                    group_df[partition_by] = group_df[partition_by].astype('int32')
                 
                 group_df.to_parquet(file_path, index=False, engine="pyarrow")
                 logger.debug(f"已保存分区: {file_path}")
@@ -99,7 +130,9 @@ class StorageManager:
             
             if mode == "append" and file_path.exists():
                 existing = pd.read_parquet(file_path)
-                df = pd.concat([existing, df]).drop_duplicates()
+                combined = pd.concat([existing, df], ignore_index=True)
+                df = combined.drop_duplicates(subset=dedup_keys, keep="last")
+                logger.debug(f"去重: {len(combined)} -> {len(df)} 条")
             
             df.to_parquet(file_path, index=False, engine="pyarrow")
             logger.info(f"已保存: {file_path} ({len(df)} 行)")

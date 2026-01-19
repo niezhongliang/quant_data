@@ -15,6 +15,12 @@ from plotly.subplots import make_subplots
 
 from services.data_service import DataService
 from config import STREAMLIT_CONFIG
+from core.indicators import (
+    calculate_atr, 
+    calculate_adx, 
+    calculate_stop_loss_lines,
+    calculate_ma
+)
 
 # ==================== 页面配置 ====================
 st.set_page_config(
@@ -174,7 +180,7 @@ def render_stock_query():
     
     ds = get_data_service()
     
-    # 搜索框
+    # 搜索框和参数设置
     col1, col2, col3 = st.columns([2, 1, 1])
     
     with col1:
@@ -185,6 +191,23 @@ def render_stock_query():
     
     with col3:
         end_date = st.date_input("结束日期", value=pd.to_datetime("today"))
+    
+    # 技术指标参数设置
+    with st.expander("⚙️ 技术指标参数", expanded=False):
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            atr_period = st.number_input("ATR 周期", min_value=5, max_value=50, value=14, step=1)
+        
+        with col2:
+            adx_period = st.number_input("ADX 周期", min_value=5, max_value=50, value=14, step=1)
+        
+        with col3:
+            atr_multiplier = st.number_input("止损线倍数 (k)", min_value=0.5, max_value=5.0, value=2.0, step=0.5,
+                                            help="止损线 = 收盘价 ± k × ATR")
+        
+        with col4:
+            show_stop_loss = st.checkbox("显示止损线", value=True)
     
     if st.button("🔍 查询", type="primary"):
         if not symbol:
@@ -202,10 +225,25 @@ def render_stock_query():
             st.warning(f"未找到 {symbol} 的数据")
             return
         
-        # 最新价格信息
+        # 计算技术指标
+        df['atr'] = calculate_atr(df, period=atr_period)
+        df['adx'], df['plus_di'], df['minus_di'] = calculate_adx(df, period=adx_period)
+        
+        # 数据质量检查
+        price_jump_pct = df['close'].pct_change().abs().max()
+        if price_jump_pct > 0.5:
+            st.warning(f"⚠️ 检测到异常价格跳跃 ({price_jump_pct:.1%})，可能是数据混合问题。"
+                      f"ATR/ADX 指标仅使用最近的连续数据计算。建议运行数据清理脚本。")
+        
+        # 计算止损线
+        upper_stop, lower_stop = calculate_stop_loss_lines(df, atr_multiplier=atr_multiplier, atr_period=atr_period)
+        df['upper_stop'] = upper_stop
+        df['lower_stop'] = lower_stop
+        
+        # 最新价格和指标信息
         latest = ds.get_latest_price(symbol)
         if latest:
-            col1, col2, col3, col4 = st.columns(4)
+            col1, col2, col3, col4, col5, col6 = st.columns(6)
             with col1:
                 st.metric("最新价", f"{latest['close']:.2f}")
             with col2:
@@ -214,16 +252,35 @@ def render_stock_query():
                 st.metric("最高价", f"{latest['high']:.2f}")
             with col4:
                 st.metric("最低价", f"{latest['low']:.2f}")
+            with col5:
+                latest_atr = df['atr'].iloc[-1] if not df['atr'].isna().all() else 0
+                st.metric("ATR", f"{latest_atr:.2f}", help=f"周期: {atr_period}")
+            with col6:
+                latest_adx = df['adx'].iloc[-1] if not df['adx'].isna().all() else 0
+                st.metric("ADX", f"{latest_adx:.1f}", help=f"周期: {adx_period}")
+        
+        # 显示最新止损线位置
+        if show_stop_loss and not df.empty:
+            latest_close = df['close'].iloc[-1]
+            latest_upper_stop = df['upper_stop'].iloc[-1]
+            latest_lower_stop = df['lower_stop'].iloc[-1]
+            
+            st.info(f"""
+            **🎯 当前止损线参考 (k={atr_multiplier})**  
+            - 做多止损: {latest_lower_stop:.2f} (距离收盘价 {abs(latest_close - latest_lower_stop):.2f}, {abs(latest_close - latest_lower_stop)/latest_close*100:.2f}%)  
+            - 做空止损: {latest_upper_stop:.2f} (距离收盘价 {abs(latest_upper_stop - latest_close):.2f}, {abs(latest_upper_stop - latest_close)/latest_close*100:.2f}%)
+            """)
         
         # K线图
         st.markdown("---")
-        st.subheader(f"📈 {symbol} K线图")
+        st.subheader(f"📈 {symbol} K线图 + 止损线")
         
         fig = make_subplots(
-            rows=2, cols=1,
+            rows=3, cols=1,
             shared_xaxes=True,
             vertical_spacing=0.03,
-            row_heights=[0.7, 0.3]
+            row_heights=[0.5, 0.25, 0.25],
+            subplot_titles=("K线 + 止损线", "ATR", "ADX")
         )
         
         # 蜡烛图
@@ -234,42 +291,154 @@ def render_stock_query():
                 high=df["high"],
                 low=df["low"],
                 close=df["close"],
-                name="K线"
+                name="K线",
+                increasing_line_color='#ef5350',
+                decreasing_line_color='#26a69a'
             ),
             row=1, col=1
         )
         
-        # 成交量
-        colors = ["red" if row["close"] >= row["open"] else "green" for _, row in df.iterrows()]
+        # 止损线
+        if show_stop_loss:
+            # 下止损线（做多止损）
+            fig.add_trace(
+                go.Scatter(
+                    x=df["trade_date"],
+                    y=df["lower_stop"],
+                    mode='lines',
+                    name=f'做多止损 (k={atr_multiplier})',
+                    line=dict(color='#ff6b6b', width=1, dash='dot'),
+                    opacity=0.7
+                ),
+                row=1, col=1
+            )
+            
+            # 上止损线（做空止损）
+            fig.add_trace(
+                go.Scatter(
+                    x=df["trade_date"],
+                    y=df["upper_stop"],
+                    mode='lines',
+                    name=f'做空止损 (k={atr_multiplier})',
+                    line=dict(color='#4ecdc4', width=1, dash='dot'),
+                    opacity=0.7
+                ),
+                row=1, col=1
+            )
+        
+        # ATR 指标
         fig.add_trace(
-            go.Bar(
+            go.Scatter(
                 x=df["trade_date"],
-                y=df["volume"],
-                marker_color=colors,
-                name="成交量"
+                y=df["atr"],
+                mode='lines',
+                name=f'ATR({atr_period})',
+                line=dict(color='#ffa726', width=2)
             ),
             row=2, col=1
         )
         
+        # ADX 指标
+        fig.add_trace(
+            go.Scatter(
+                x=df["trade_date"],
+                y=df["adx"],
+                mode='lines',
+                name=f'ADX({adx_period})',
+                line=dict(color='#ab47bc', width=2)
+            ),
+            row=3, col=1
+        )
+        
+        fig.add_trace(
+            go.Scatter(
+                x=df["trade_date"],
+                y=df["plus_di"],
+                mode='lines',
+                name='+DI',
+                line=dict(color='#66bb6a', width=1),
+                opacity=0.6
+            ),
+            row=3, col=1
+        )
+        
+        fig.add_trace(
+            go.Scatter(
+                x=df["trade_date"],
+                y=df["minus_di"],
+                mode='lines',
+                name='-DI',
+                line=dict(color='#ef5350', width=1),
+                opacity=0.6
+            ),
+            row=3, col=1
+        )
+        
+        # 添加 ADX 阈值线
+        fig.add_hline(y=25, line_dash="dash", line_color="gray", opacity=0.5, row=3, col=1)
+        
         fig.update_layout(
-            height=600,
+            height=900,
             xaxis_rangeslider_visible=False,
             template="plotly_dark",
-            showlegend=False
+            showlegend=True,
+            legend=dict(
+                orientation="h",
+                yanchor="bottom",
+                y=1.02,
+                xanchor="right",
+                x=1
+            )
         )
+        
+        # 更新 y 轴标签
+        fig.update_yaxes(title_text="价格", row=1, col=1)
+        fig.update_yaxes(title_text="ATR", row=2, col=1)
+        fig.update_yaxes(title_text="ADX/DI", row=3, col=1)
         
         st.plotly_chart(fig, use_container_width=True)
         
+        # 指标说明
+        with st.expander("📚 指标说明"):
+            st.markdown("""
+            **ATR (平均真实波幅)**
+            - 衡量市场波动性的指标
+            - ATR 越大，波动性越强；ATR 越小，波动性越弱
+            - 常用于设置止损位：止损距离 = k × ATR
+            
+            **ADX (平均趋向指标)**
+            - 衡量趋势强度的指标（不区分上涨/下跌）
+            - ADX < 20: 无趋势或弱趋势
+            - ADX 20-40: 趋势形成
+            - ADX > 40: 强趋势
+            - ADX > 50: 极强趋势
+            
+            **+DI / -DI (方向指标)**
+            - +DI > -DI: 上涨力量占优
+            - -DI > +DI: 下跌力量占优
+            - 交叉可能预示趋势转变
+            
+            **止损线设置**
+            - 做多止损线 = 收盘价 - k × ATR（红色虚线）
+            - 做空止损线 = 收盘价 + k × ATR（青色虚线）
+            - k 值越大，止损距离越远，越不容易被扫
+            - k 值越小，止损距离越近，风险控制越严格
+            - 常用 k 值：1.5-3.0
+            """)
+        
         # 数据表格
         st.markdown("---")
-        st.subheader("📋 历史数据")
+        st.subheader("📋 历史数据 + 技术指标")
         
         display_df = df.copy()
         display_df["trade_date"] = pd.to_datetime(display_df["trade_date"]).dt.strftime("%Y-%m-%d")
         display_df = display_df.sort_values("trade_date", ascending=False)
         
         st.dataframe(
-            display_df,
+            display_df[[
+                "trade_date", "symbol", "open", "high", "low", "close", 
+                "volume", "amount", "atr", "adx", "lower_stop", "upper_stop"
+            ]],
             column_config={
                 "trade_date": "日期",
                 "symbol": "代码",
@@ -279,6 +448,10 @@ def render_stock_query():
                 "close": st.column_config.NumberColumn("收盘", format="%.2f"),
                 "volume": st.column_config.NumberColumn("成交量", format="%d"),
                 "amount": st.column_config.NumberColumn("成交额", format="%.0f"),
+                "atr": st.column_config.NumberColumn("ATR", format="%.2f"),
+                "adx": st.column_config.NumberColumn("ADX", format="%.1f"),
+                "lower_stop": st.column_config.NumberColumn("做多止损", format="%.2f"),
+                "upper_stop": st.column_config.NumberColumn("做空止损", format="%.2f"),
             },
             hide_index=True,
             use_container_width=True
@@ -360,12 +533,29 @@ python scripts/update_etf_data.py
         symbol = selected_display.split(" - ")[0]
     
     with col2:
-        start_date = st.date_input("开始日期", value=pd.to_datetime("2024-01-01"))
+        start_date = st.date_input("开始日期", value=pd.to_datetime("2024-01-01"), key="etf_start")
     
     with col3:
-        end_date = st.date_input("结束日期", value=pd.to_datetime("today"))
+        end_date = st.date_input("结束日期", value=pd.to_datetime("today"), key="etf_end")
     
-    if st.button("🔍 查询", type="primary"):
+    # 技术指标参数设置
+    with st.expander("⚙️ 技术指标参数", expanded=False):
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            atr_period = st.number_input("ATR 周期", min_value=5, max_value=50, value=14, step=1, key="etf_atr_period")
+        
+        with col2:
+            adx_period = st.number_input("ADX 周期", min_value=5, max_value=50, value=14, step=1, key="etf_adx_period")
+        
+        with col3:
+            atr_multiplier = st.number_input("止损线倍数 (k)", min_value=0.5, max_value=5.0, value=2.0, step=0.5,
+                                            help="止损线 = 收盘价 ± k × ATR", key="etf_atr_mult")
+        
+        with col4:
+            show_stop_loss = st.checkbox("显示止损线", value=True, key="etf_show_stop")
+    
+    if st.button("🔍 查询", type="primary", key="etf_query"):
         with st.spinner("加载数据中..."):
             df = ds.get_etf_daily(
                 symbol=symbol,
@@ -377,10 +567,25 @@ python scripts/update_etf_data.py
             st.warning(f"未找到 {symbol} 的数据")
             return
         
+        # 计算技术指标
+        df['atr'] = calculate_atr(df, period=atr_period)
+        df['adx'], df['plus_di'], df['minus_di'] = calculate_adx(df, period=adx_period)
+        
+        # 数据质量检查
+        price_jump_pct = df['close'].pct_change().abs().max()
+        if price_jump_pct > 0.5:
+            st.warning(f"⚠️ 检测到异常价格跳跃 ({price_jump_pct:.1%})，可能是数据混合问题。"
+                      f"ATR/ADX 指标仅使用最近的连续数据计算。")
+        
+        # 计算止损线
+        upper_stop, lower_stop = calculate_stop_loss_lines(df, atr_multiplier=atr_multiplier, atr_period=atr_period)
+        df['upper_stop'] = upper_stop
+        df['lower_stop'] = lower_stop
+        
         # 最新价格信息
         latest = ds.get_etf_latest_price(symbol)
         if latest:
-            col1, col2, col3, col4 = st.columns(4)
+            col1, col2, col3, col4, col5, col6 = st.columns(6)
             with col1:
                 st.metric("最新价", f"{latest['close']:.3f}")
             with col2:
@@ -389,16 +594,35 @@ python scripts/update_etf_data.py
                 st.metric("最高价", f"{latest['high']:.3f}")
             with col4:
                 st.metric("最低价", f"{latest['low']:.3f}")
+            with col5:
+                latest_atr = df['atr'].iloc[-1] if not df['atr'].isna().all() else 0
+                st.metric("ATR", f"{latest_atr:.3f}", help=f"周期: {atr_period}")
+            with col6:
+                latest_adx = df['adx'].iloc[-1] if not df['adx'].isna().all() else 0
+                st.metric("ADX", f"{latest_adx:.1f}", help=f"周期: {adx_period}")
+        
+        # 显示最新止损线位置
+        if show_stop_loss and not df.empty:
+            latest_close = df['close'].iloc[-1]
+            latest_upper_stop = df['upper_stop'].iloc[-1]
+            latest_lower_stop = df['lower_stop'].iloc[-1]
+            
+            st.info(f"""
+            **🎯 当前止损线参考 (k={atr_multiplier})**  
+            - 做多止损: {latest_lower_stop:.3f} (距离收盘价 {abs(latest_close - latest_lower_stop):.3f}, {abs(latest_close - latest_lower_stop)/latest_close*100:.2f}%)  
+            - 做空止损: {latest_upper_stop:.3f} (距离收盘价 {abs(latest_upper_stop - latest_close):.3f}, {abs(latest_upper_stop - latest_close)/latest_close*100:.2f}%)
+            """)
         
         # K线图
         st.markdown("---")
-        st.subheader(f"📈 {symbol} K线图")
+        st.subheader(f"📈 {symbol} K线图 + 止损线")
         
         fig = make_subplots(
-            rows=2, cols=1,
+            rows=3, cols=1,
             shared_xaxes=True,
             vertical_spacing=0.03,
-            row_heights=[0.7, 0.3]
+            row_heights=[0.5, 0.25, 0.25],
+            subplot_titles=("K线 + 止损线", "ATR", "ADX")
         )
         
         # 蜡烛图
@@ -409,42 +633,126 @@ python scripts/update_etf_data.py
                 high=df["high"],
                 low=df["low"],
                 close=df["close"],
-                name="K线"
+                name="K线",
+                increasing_line_color='#ef5350',
+                decreasing_line_color='#26a69a'
             ),
             row=1, col=1
         )
         
-        # 成交量
-        colors = ["red" if row["close"] >= row["open"] else "green" for _, row in df.iterrows()]
+        # 止损线
+        if show_stop_loss:
+            # 下止损线（做多止损）
+            fig.add_trace(
+                go.Scatter(
+                    x=df["trade_date"],
+                    y=df["lower_stop"],
+                    mode='lines',
+                    name=f'做多止损 (k={atr_multiplier})',
+                    line=dict(color='#ff6b6b', width=1, dash='dot'),
+                    opacity=0.7
+                ),
+                row=1, col=1
+            )
+            
+            # 上止损线（做空止损）
+            fig.add_trace(
+                go.Scatter(
+                    x=df["trade_date"],
+                    y=df["upper_stop"],
+                    mode='lines',
+                    name=f'做空止损 (k={atr_multiplier})',
+                    line=dict(color='#4ecdc4', width=1, dash='dot'),
+                    opacity=0.7
+                ),
+                row=1, col=1
+            )
+        
+        # ATR 指标
         fig.add_trace(
-            go.Bar(
+            go.Scatter(
                 x=df["trade_date"],
-                y=df["volume"],
-                marker_color=colors,
-                name="成交量"
+                y=df["atr"],
+                mode='lines',
+                name=f'ATR({atr_period})',
+                line=dict(color='#ffa726', width=2)
             ),
             row=2, col=1
         )
         
+        # ADX 指标
+        fig.add_trace(
+            go.Scatter(
+                x=df["trade_date"],
+                y=df["adx"],
+                mode='lines',
+                name=f'ADX({adx_period})',
+                line=dict(color='#ab47bc', width=2)
+            ),
+            row=3, col=1
+        )
+        
+        fig.add_trace(
+            go.Scatter(
+                x=df["trade_date"],
+                y=df["plus_di"],
+                mode='lines',
+                name='+DI',
+                line=dict(color='#66bb6a', width=1),
+                opacity=0.6
+            ),
+            row=3, col=1
+        )
+        
+        fig.add_trace(
+            go.Scatter(
+                x=df["trade_date"],
+                y=df["minus_di"],
+                mode='lines',
+                name='-DI',
+                line=dict(color='#ef5350', width=1),
+                opacity=0.6
+            ),
+            row=3, col=1
+        )
+        
+        # 添加 ADX 阈值线
+        fig.add_hline(y=25, line_dash="dash", line_color="gray", opacity=0.5, row=3, col=1)
+        
         fig.update_layout(
-            height=600,
+            height=900,
             xaxis_rangeslider_visible=False,
             template="plotly_dark",
-            showlegend=False
+            showlegend=True,
+            legend=dict(
+                orientation="h",
+                yanchor="bottom",
+                y=1.02,
+                xanchor="right",
+                x=1
+            )
         )
+        
+        # 更新 y 轴标签
+        fig.update_yaxes(title_text="价格", row=1, col=1)
+        fig.update_yaxes(title_text="ATR", row=2, col=1)
+        fig.update_yaxes(title_text="ADX/DI", row=3, col=1)
         
         st.plotly_chart(fig, use_container_width=True)
         
         # 数据表格
         st.markdown("---")
-        st.subheader("📋 历史数据")
+        st.subheader("📋 历史数据 + 技术指标")
         
         display_df = df.copy()
         display_df["trade_date"] = pd.to_datetime(display_df["trade_date"]).dt.strftime("%Y-%m-%d")
         display_df = display_df.sort_values("trade_date", ascending=False)
         
         st.dataframe(
-            display_df,
+            display_df[[
+                "trade_date", "symbol", "open", "high", "low", "close", 
+                "volume", "amount", "atr", "adx", "lower_stop", "upper_stop"
+            ]],
             column_config={
                 "trade_date": "日期",
                 "symbol": "代码",
@@ -454,6 +762,10 @@ python scripts/update_etf_data.py
                 "close": st.column_config.NumberColumn("收盘", format="%.3f"),
                 "volume": st.column_config.NumberColumn("成交量", format="%d"),
                 "amount": st.column_config.NumberColumn("成交额", format="%.0f"),
+                "atr": st.column_config.NumberColumn("ATR", format="%.3f"),
+                "adx": st.column_config.NumberColumn("ADX", format="%.1f"),
+                "lower_stop": st.column_config.NumberColumn("做多止损", format="%.3f"),
+                "upper_stop": st.column_config.NumberColumn("做空止损", format="%.3f"),
             },
             hide_index=True,
             use_container_width=True

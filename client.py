@@ -5,8 +5,11 @@ Quant Data 客户端
 import pandas as pd
 from typing import Optional, List
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from services.data_service import DataService
+from core.storage import StorageManager
+from config import WAREHOUSE_DIR, DUCKDB_READONLY_PATH
 
 
 class QuantDataClient:
@@ -17,8 +20,21 @@ class QuantDataClient:
     """
     
     def __init__(self):
-        """初始化客户端，自动连接数据库"""
-        self.ds = DataService()
+        """
+        初始化客户端，自动连接数据库
+        
+        使用只读副本，避免与 Streamlit 冲突
+        """
+        # 使用只读副本（避免锁冲突）
+        readonly_db = Path(DUCKDB_READONLY_PATH)
+        
+        if readonly_db.exists():
+            # 使用只读副本
+            storage = StorageManager(WAREHOUSE_DIR, readonly_db, read_only=True)
+            self.ds = DataService(storage=storage, read_only=True)
+        else:
+            # 降级：使用主库只读模式
+            self.ds = DataService(read_only=True)
     
     def __enter__(self):
         return self
