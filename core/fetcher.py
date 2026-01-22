@@ -174,6 +174,68 @@ class DataFetcher:
             logger.error(f"获取 {trade_date} 全市场数据失败: {e}")
             return pd.DataFrame()
     
+    # ==================== ETF 数据 ====================
+    
+    def get_etf_daily(
+        self,
+        symbol: str,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None
+    ) -> pd.DataFrame:
+        """
+        获取 ETF 日线数据（使用东财接口，覆盖范围更广）
+        
+        Args:
+            symbol: ETF 代码（6位数字）
+            start_date: 开始日期 YYYYMMDD
+            end_date: 结束日期 YYYYMMDD
+            
+        Returns:
+            DataFrame with columns: [trade_date, symbol, open, high, low, close, volume, amount]
+        """
+        ak = self._get_akshare()
+        
+        if end_date is None:
+            end_date = datetime.now().strftime("%Y%m%d")
+        if start_date is None:
+            start_date = (datetime.now() - timedelta(days=365*3)).strftime("%Y%m%d")
+        
+        try:
+            # 使用东财 ETF 接口
+            df = ak.fund_etf_hist_em(
+                symbol=symbol,
+                period="daily",
+                start_date=start_date,
+                end_date=end_date,
+                adjust="qfq"
+            )
+            
+            if df.empty:
+                return pd.DataFrame()
+            
+            # 标准化列名
+            col_map = {
+                "日期": "trade_date",
+                "开盘": "open",
+                "最高": "high",
+                "最低": "low",
+                "收盘": "close",
+                "成交量": "volume",
+                "成交额": "amount",
+            }
+            df = df.rename(columns=col_map)
+            df["symbol"] = symbol
+            
+            cols = ["trade_date", "symbol", "open", "high", "low", "close", "volume", "amount"]
+            df = df[[c for c in cols if c in df.columns]]
+            df["trade_date"] = pd.to_datetime(df["trade_date"])
+            
+            return df
+            
+        except Exception as e:
+            logger.warning(f"获取 ETF {symbol} 数据失败: {e}")
+            return pd.DataFrame()
+    
     # ==================== 指数数据 ====================
     
     def get_index_daily(

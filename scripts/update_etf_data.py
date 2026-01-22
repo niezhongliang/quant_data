@@ -67,12 +67,11 @@ def update_etf_data(
         try:
             logger.info(f"获取 {etf_code} 数据...")
             
-            # ETF 使用股票接口获取
-            df = fetcher.get_stock_daily(
+            # 使用 ETF 专用接口（覆盖范围更广）
+            df = fetcher.get_etf_daily(
                 symbol=etf_code,
                 start_date=start_date,
-                end_date=end_date,
-                adjust="qfq"  # ETF 通常已复权
+                end_date=end_date
             )
             
             if df.empty:
@@ -154,6 +153,19 @@ def main():
         # 刷新 DuckDB 视图
         logger.info("刷新 DuckDB 视图...")
         storage.create_all_views()
+        
+        # 同步只读副本
+        logger.info("同步只读副本...")
+        try:
+            from config import DUCKDB_READONLY_PATH
+            from scripts.backup_database import create_readonly_replica
+            
+            if create_readonly_replica(DUCKDB_PATH, DUCKDB_READONLY_PATH):
+                logger.info("✓ 只读副本已同步")
+            else:
+                logger.warning("✗ 只读副本同步失败")
+        except Exception as e:
+            logger.warning(f"副本同步失败: {e}")
         
         # 显示 ETF 统计
         stats = storage.query("""
