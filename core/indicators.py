@@ -4,7 +4,7 @@
 """
 import pandas as pd
 import numpy as np
-from typing import Tuple
+from typing import Tuple, Optional
 
 
 def calculate_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
@@ -198,7 +198,8 @@ def calculate_macd(
 def calculate_stop_loss_lines(
     df: pd.DataFrame,
     atr_multiplier: float = 2.0,
-    atr_period: int = 14
+    atr_period: int = 14,
+    entry_price: float = None
 ) -> Tuple[pd.Series, pd.Series]:
     """
     计算基于 ATR 的止损线
@@ -207,16 +208,77 @@ def calculate_stop_loss_lines(
         df: DataFrame，需包含 high, low, close 列
         atr_multiplier: ATR 倍数，默认2.0
         atr_period: ATR 周期，默认14
+        entry_price: 买入价格，如果提供则基于买入价计算固定止损线，否则基于收盘价动态计算
         
     Returns:
         (上止损线, 下止损线)
     """
     atr = calculate_atr(df, atr_period)
     
-    # 上止损线 = 收盘价 + k * ATR
-    upper_stop = df['close'] + (atr_multiplier * atr)
-    
-    # 下止损线 = 收盘价 - k * ATR
-    lower_stop = df['close'] - (atr_multiplier * atr)
+    if entry_price is not None:
+        # 基于买入价的固定止损线
+        upper_stop = pd.Series([entry_price + (atr_multiplier * atr.iloc[-1])] * len(df), index=df.index)
+        lower_stop = pd.Series([entry_price - (atr_multiplier * atr.iloc[-1])] * len(df), index=df.index)
+    else:
+        # 基于收盘价的动态止损线
+        upper_stop = df['close'] + (atr_multiplier * atr)
+        lower_stop = df['close'] - (atr_multiplier * atr)
     
     return upper_stop, lower_stop
+
+
+def calculate_atr_with_history(
+    df_full: pd.DataFrame,
+    df_display: pd.DataFrame,
+    period: int = 14
+) -> pd.Series:
+    """
+    使用完整历史数据计算ATR，但只返回显示区间的结果
+    
+    Args:
+        df_full: 完整的历史数据（用于准确计算ATR）
+        df_display: 要显示的数据区间
+        period: ATR周期
+        
+    Returns:
+        显示区间的ATR Series
+    """
+    # 使用完整数据计算ATR
+    atr_full = calculate_atr(df_full, period)
+    
+    # 只返回显示区间的ATR
+    if 'trade_date' in df_display.columns:
+        return atr_full[atr_full.index.isin(df_display['trade_date'])]
+    else:
+        return atr_full.loc[df_display.index]
+
+
+def calculate_adx_with_history(
+    df_full: pd.DataFrame,
+    df_display: pd.DataFrame,
+    period: int = 14
+) -> Tuple[pd.Series, pd.Series, pd.Series]:
+    """
+    使用完整历史数据计算ADX，但只返回显示区间的结果
+    
+    Args:
+        df_full: 完整的历史数据（用于准确计算ADX）
+        df_display: 要显示的数据区间
+        period: ADX周期
+        
+    Returns:
+        显示区间的(ADX, +DI, -DI)
+    """
+    # 使用完整数据计算ADX
+    adx_full, plus_di_full, minus_di_full = calculate_adx(df_full, period)
+    
+    # 只返回显示区间的结果
+    if 'trade_date' in df_display.columns:
+        mask = adx_full.index.isin(df_display['trade_date'])
+        return adx_full[mask], plus_di_full[mask], minus_di_full[mask]
+    else:
+        return (
+            adx_full.loc[df_display.index],
+            plus_di_full.loc[df_display.index],
+            minus_di_full.loc[df_display.index]
+        )

@@ -33,6 +33,8 @@ logger = logging.getLogger("SectorReport")
 def generate_report(
     days: int = 5,
     adx_threshold: float = 25.0,
+    adx_period: int = 14,
+    adx_lookback_days: int = 365,
     output_dir: Path = None,
     format: str = 'markdown'
 ):
@@ -40,8 +42,10 @@ def generate_report(
     生成板块排名报告
     
     Args:
-        days: 统计天数
+        days: 收益率统计天数
         adx_threshold: ADX阈值
+        adx_period: ADX计算周期
+        adx_lookback_days: ADX计算所需历史数据天数
         output_dir: 输出目录
         format: 输出格式 ('markdown' 或 'csv')
     """
@@ -53,15 +57,21 @@ def generate_report(
     client = get_client()
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     
-    logger.info(f"开始生成板块排名报告（最近{days}日）")
+    logger.info(f"开始生成板块排名报告（最近{days}日收益率，ADX周期{adx_period}，历史数据{adx_lookback_days}天）")
     
     # 1. 行业板块排名
     logger.info("获取行业板块排名...")
-    industry_ranking = client.get_industry_ranking(days=days, min_stocks=5, adx_threshold=adx_threshold)
+    industry_ranking = client.get_industry_ranking(
+        days=days, min_stocks=5, adx_threshold=adx_threshold,
+        adx_period=adx_period, adx_lookback_days=adx_lookback_days
+    )
     
     # 2. 概念板块排名
     logger.info("获取概念板块排名...")
-    concept_ranking = client.get_concept_ranking(days=days, min_stocks=10, adx_threshold=adx_threshold)
+    concept_ranking = client.get_concept_ranking(
+        days=days, min_stocks=10, adx_threshold=adx_threshold,
+        adx_period=adx_period, adx_lookback_days=adx_lookback_days
+    )
     
     # 过滤掉"昨日"相关概念
     exclude_concepts = ['昨日连板', '昨日连板_含一字', '昨日涨停', '昨日涨停_含一字', '昨日触板']
@@ -72,13 +82,17 @@ def generate_report(
     
     # 3. 地域板块排名
     logger.info("获取地域板块排名...")
-    region_ranking = client.get_region_ranking(days=days, min_stocks=5, adx_threshold=adx_threshold)
+    region_ranking = client.get_region_ranking(
+        days=days, min_stocks=5, adx_threshold=adx_threshold,
+        adx_period=adx_period, adx_lookback_days=adx_lookback_days
+    )
     
     # 生成报告
     if format == 'markdown':
         report_path = output_dir / f"sector_report_{timestamp}.md"
         generate_markdown_report(
-            report_path, days, industry_ranking, concept_ranking, region_ranking, adx_threshold
+            report_path, days, industry_ranking, concept_ranking, region_ranking, 
+            adx_threshold, adx_period, adx_lookback_days
         )
     else:
         # 导出CSV
@@ -114,7 +128,9 @@ def generate_markdown_report(
     industry_ranking: pd.DataFrame,
     concept_ranking: pd.DataFrame,
     region_ranking: pd.DataFrame,
-    adx_threshold: float
+    adx_threshold: float,
+    adx_period: int,
+    adx_lookback_days: int
 ):
     """生成Markdown格式报告"""
     
@@ -124,6 +140,8 @@ def generate_markdown_report(
         f.write(f"**生成时间**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
         f.write(f"**统计周期**: 最近 {days} 日\n\n")
         f.write(f"**ADX阈值**: {adx_threshold}\n\n")
+        f.write(f"**ADX周期**: {adx_period}\n\n")
+        f.write(f"**ADX历史数据**: {adx_lookback_days} 天\n\n")
         f.write("---\n\n")
         
         # 行业板块排名
@@ -257,8 +275,10 @@ def send_feishu_notification(report_data: dict, days: int):
 def main():
     """主函数"""
     parser = argparse.ArgumentParser(description="生成板块排名报告")
-    parser.add_argument("--days", type=int, default=5, help="统计天数（默认5）")
+    parser.add_argument("--days", type=int, default=5, help="收益率统计天数（默认5）")
     parser.add_argument("--adx", type=float, default=25.0, help="ADX阈值（默认25）")
+    parser.add_argument("--adx-period", type=int, default=14, help="ADX计算周期（默认14）")
+    parser.add_argument("--adx-lookback", type=int, default=365, help="ADX历史数据天数（默认365）")
     parser.add_argument("--format", choices=['markdown', 'csv'], default='markdown', 
                        help="输出格式（默认markdown）")
     parser.add_argument("--output", type=str, help="输出目录")
@@ -276,6 +296,8 @@ def main():
         report_data = generate_report(
             days=args.days,
             adx_threshold=args.adx,
+            adx_period=args.adx_period,
+            adx_lookback_days=args.adx_lookback,
             output_dir=output_dir,
             format=args.format
         )

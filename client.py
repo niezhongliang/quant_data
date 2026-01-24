@@ -289,23 +289,27 @@ class QuantDataClient:
         self,
         days: int = 5,
         min_stocks: int = 5,
-        adx_threshold: float = 25.0
+        adx_threshold: float = 25.0,
+        adx_period: int = 14,
+        adx_lookback_days: int = 365
     ) -> pd.DataFrame:
         """
         获取行业板块排名（按最近N日平均收益率）
         
         Args:
-            days: 统计天数
+            days: 收益率统计天数（如5日）
             min_stocks: 最少股票数量（过滤小板块）
             adx_threshold: ADX阈值，用于筛选强趋势股
+            adx_period: ADX计算周期（默认14）
+            adx_lookback_days: ADX计算所需历史数据天数（默认365天，确保ADX计算准确）
             
         Returns:
             DataFrame with columns: [rank, hy_name, stock_count, avg_return,
                                     strong_trend_count, strong_stocks]
             
         Example:
-            # 获取最近5日行业板块排名
-            ranking = client.get_industry_ranking(days=5)
+            # 获取最近5日行业板块排名，使用最近1年数据计算ADX
+            ranking = client.get_industry_ranking(days=5, adx_period=14)
             print(ranking.head(10))
             
             # 查看排名第一的板块的强趋势股
@@ -314,57 +318,65 @@ class QuantDataClient:
             print(f"平均收益: {top_sector['avg_return']}%")
             print(f"强趋势股: {top_sector['strong_stocks']}")
         """
-        return self.ds.get_industry_ranking(days, min_stocks, adx_threshold)
+        return self.ds.get_industry_ranking(days, min_stocks, adx_threshold, adx_period, adx_lookback_days)
     
     def get_concept_ranking(
         self,
         days: int = 5,
         min_stocks: int = 10,
-        adx_threshold: float = 25.0
+        adx_threshold: float = 25.0,
+        adx_period: int = 14,
+        adx_lookback_days: int = 365
     ) -> pd.DataFrame:
         """
         获取概念板块排名（按最近N日平均收益率）
         
         Args:
-            days: 统计天数
+            days: 收益率统计天数（如5日）
             min_stocks: 最少股票数量（过滤小概念）
             adx_threshold: ADX阈值，用于筛选强趋势股
+            adx_period: ADX计算周期（默认14）
+            adx_lookback_days: ADX计算所需历史数据天数（默认365天，确保ADX计算准确）
             
         Returns:
             DataFrame with columns: [rank, concept_name, stock_count, avg_return,
                                     strong_trend_count, strong_stocks]
             
         Example:
-            # 获取最近3日概念板块排名
+            # 获取最近3日概念板块排名，使用最近1年数据计算ADX
             ranking = client.get_concept_ranking(days=3, min_stocks=20)
             print(ranking.head(20))
         """
-        return self.ds.get_concept_ranking(days, min_stocks, adx_threshold)
+        return self.ds.get_concept_ranking(days, min_stocks, adx_threshold, adx_period, adx_lookback_days)
     
     def get_region_ranking(
         self,
         days: int = 5,
         min_stocks: int = 5,
-        adx_threshold: float = 25.0
+        adx_threshold: float = 25.0,
+        adx_period: int = 14,
+        adx_lookback_days: int = 365
     ) -> pd.DataFrame:
         """
         获取地域板块排名（按最近N日平均收益率）
         
         Args:
-            days: 统计天数
+            days: 收益率统计天数（如5日）
             min_stocks: 最少股票数量（过滤小地域）
             adx_threshold: ADX阈值，用于筛选强趋势股
+            adx_period: ADX计算周期（默认14）
+            adx_lookback_days: ADX计算所需历史数据天数（默认365天，确保ADX计算准确）
             
         Returns:
             DataFrame with columns: [rank, dy_name, stock_count, avg_return,
                                     strong_trend_count, strong_stocks]
             
         Example:
-            # 获取最近5日地域板块排名
+            # 获取最近5日地域板块排名，使用最近1年数据计算ADX
             ranking = client.get_region_ranking(days=5)
             print(ranking.head(10))
         """
-        return self.ds.get_region_ranking(days, min_stocks, adx_threshold)
+        return self.ds.get_region_ranking(days, min_stocks, adx_threshold, adx_period, adx_lookback_days)
     
     # ==================== SQL 查询（高级）====================
     

@@ -566,15 +566,19 @@ class DataService:
         self,
         days: int = 5,
         min_stocks: int = 5,
-        adx_threshold: float = 25.0
+        adx_threshold: float = 25.0,
+        adx_period: int = 14,
+        adx_lookback_days: int = 365
     ) -> pd.DataFrame:
         """
         获取行业板块排名（按平均收益率）
         
         Args:
-            days: 统计天数
+            days: 收益率统计天数（如5日）
             min_stocks: 最少股票数量（过滤小板块）
             adx_threshold: ADX阈值，用于筛选强趋势股
+            adx_period: ADX计算周期（默认14）
+            adx_lookback_days: ADX计算所需历史数据天数（默认365天）
             
         Returns:
             DataFrame with columns: [hy_name, stock_count, avg_return, 
@@ -584,22 +588,28 @@ class DataService:
             sector_field='hy',
             days=days,
             min_stocks=min_stocks,
-            adx_threshold=adx_threshold
+            adx_threshold=adx_threshold,
+            adx_period=adx_period,
+            adx_lookback_days=adx_lookback_days
         )
     
     def get_concept_ranking(
         self,
         days: int = 5,
         min_stocks: int = 10,
-        adx_threshold: float = 25.0
+        adx_threshold: float = 25.0,
+        adx_period: int = 14,
+        adx_lookback_days: int = 365
     ) -> pd.DataFrame:
         """
         获取概念板块排名（按平均收益率）
         
         Args:
-            days: 统计天数
+            days: 收益率统计天数（如5日）
             min_stocks: 最少股票数量（过滤小概念）
             adx_threshold: ADX阈值，用于筛选强趋势股
+            adx_period: ADX计算周期（默认14）
+            adx_lookback_days: ADX计算所需历史数据天数（默认365天）
             
         Returns:
             DataFrame with columns: [concept_name, stock_count, avg_return,
@@ -630,7 +640,7 @@ class DataService:
             
             # 计算板块收益
             sector_data = self._calculate_sector_performance(
-                symbols, start_date, latest_date, adx_threshold
+                symbols, start_date, latest_date, adx_threshold, adx_period, adx_lookback_days
             )
             
             if sector_data:
@@ -655,15 +665,19 @@ class DataService:
         self,
         days: int = 5,
         min_stocks: int = 5,
-        adx_threshold: float = 25.0
+        adx_threshold: float = 25.0,
+        adx_period: int = 14,
+        adx_lookback_days: int = 365
     ) -> pd.DataFrame:
         """
         获取地域板块排名（按平均收益率）
         
         Args:
-            days: 统计天数
+            days: 收益率统计天数（如5日）
             min_stocks: 最少股票数量（过滤小地域）
             adx_threshold: ADX阈值，用于筛选强趋势股
+            adx_period: ADX计算周期（默认14）
+            adx_lookback_days: ADX计算所需历史数据天数（默认365天）
             
         Returns:
             DataFrame with columns: [dy_name, stock_count, avg_return,
@@ -673,7 +687,9 @@ class DataService:
             sector_field='dy',
             days=days,
             min_stocks=min_stocks,
-            adx_threshold=adx_threshold
+            adx_threshold=adx_threshold,
+            adx_period=adx_period,
+            adx_lookback_days=adx_lookback_days
         )
     
     def _get_sector_ranking(
@@ -681,16 +697,20 @@ class DataService:
         sector_field: str,
         days: int,
         min_stocks: int,
-        adx_threshold: float
+        adx_threshold: float,
+        adx_period: int = 14,
+        adx_lookback_days: int = 365
     ) -> pd.DataFrame:
         """
         通用板块排名方法
         
         Args:
             sector_field: 板块字段名 ('hy', 'dy')
-            days: 统计天数
+            days: 收益率统计天数
             min_stocks: 最少股票数量
             adx_threshold: ADX阈值
+            adx_period: ADX计算周期
+            adx_lookback_days: ADX计算所需历史数据天数
         """
         from datetime import datetime, timedelta
         
@@ -728,7 +748,7 @@ class DataService:
             
             # 计算板块收益和强趋势股
             sector_data = self._calculate_sector_performance(
-                symbols, start_date, latest_date, adx_threshold
+                symbols, start_date, latest_date, adx_threshold, adx_period, adx_lookback_days
             )
             
             if sector_data:
@@ -758,55 +778,69 @@ class DataService:
         symbols: List[str],
         start_date: str,
         end_date: str,
-        adx_threshold: float
+        adx_threshold: float,
+        adx_period: int = 14,
+        adx_lookback_days: int = 365
     ) -> Optional[Dict[str, Any]]:
         """
         计算板块表现和强趋势股
         
         Args:
             symbols: 股票代码列表
-            start_date: 开始日期
-            end_date: 结束日期
+            start_date: 收益率计算开始日期
+            end_date: 收益率计算结束日期
             adx_threshold: ADX阈值
+            adx_period: ADX计算周期（默认14）
+            adx_lookback_days: ADX计算所需历史数据天数（默认365天）
             
         Returns:
             包含板块表现数据的字典
         """
         from core.indicators import calculate_adx
+        from datetime import datetime, timedelta
+        
+        # 计算ADX所需的历史数据起始日期
+        adx_start_date = (datetime.strptime(end_date, '%Y-%m-%d') - timedelta(days=adx_lookback_days)).strftime('%Y-%m-%d')
         
         returns = []
         strong_stocks = []
         
         for symbol in symbols[:100]:  # 限制数量，避免太慢
-            # 获取价格数据
-            df = self.get_stock_daily(symbol, start_date, end_date, limit=100)
+            # 获取收益率计算数据（短期）
+            df_return = self.get_stock_daily(symbol, start_date, end_date, limit=100)
             
-            if df.empty or len(df) < 2:
+            if df_return.empty or len(df_return) < 2:
                 continue
             
             # 计算收益率
-            first_close = df.iloc[0]['close']
-            last_close = df.iloc[-1]['close']
+            first_close = df_return.iloc[0]['close']
+            last_close = df_return.iloc[-1]['close']
             
-            if first_close > 0:
-                ret = (last_close / first_close - 1) * 100
-                returns.append(ret)
+            if first_close <= 0:
+                continue
                 
-                # 计算ADX
-                if len(df) >= 14:
-                    try:
-                        adx, plus_di, minus_di = calculate_adx(df, period=14)
-                        latest_adx = adx.iloc[-1] if not adx.empty else 0
-                        
-                        # 判断是否强趋势
-                        if latest_adx >= adx_threshold:
-                            strong_stocks.append({
-                                'symbol': symbol,
-                                'return': round(ret, 2),
-                                'adx': round(latest_adx, 2)
-                            })
-                    except:
-                        pass
+            ret = (last_close / first_close - 1) * 100
+            returns.append(ret)
+            
+            # 获取ADX计算数据（长期）
+            df_adx = self.get_stock_daily(symbol, adx_start_date, end_date, limit=adx_lookback_days + 50)
+            
+            # 计算ADX（需要足够的历史数据）
+            min_required = adx_period * 2 + 10  # ADX需要的最小数据量
+            if len(df_adx) >= min_required:
+                try:
+                    adx, plus_di, minus_di = calculate_adx(df_adx, period=adx_period)
+                    latest_adx = adx.iloc[-1] if not adx.empty else 0
+                    
+                    # 判断是否强趋势
+                    if latest_adx >= adx_threshold:
+                        strong_stocks.append({
+                            'symbol': symbol,
+                            'return': round(ret, 2),
+                            'adx': round(latest_adx, 2)
+                        })
+                except Exception:
+                    pass
         
         if not returns:
             return None

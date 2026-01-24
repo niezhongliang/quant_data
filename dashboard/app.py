@@ -194,7 +194,7 @@ def render_stock_query():
     
     # 技术指标参数设置
     with st.expander("⚙️ 技术指标参数", expanded=False):
-        col1, col2, col3, col4 = st.columns(4)
+        col1, col2, col3, col4, col5 = st.columns(5)
         
         with col1:
             atr_period = st.number_input("ATR 周期", min_value=5, max_value=50, value=14, step=1)
@@ -204,10 +204,26 @@ def render_stock_query():
         
         with col3:
             atr_multiplier = st.number_input("止损线倍数 (k)", min_value=0.5, max_value=5.0, value=2.0, step=0.5,
-                                            help="止损线 = 收盘价 ± k × ATR")
+                                            help="止损线 = 买入价 ± k × ATR")
         
         with col4:
+            indicator_lookback = st.number_input("指标历史天数", min_value=60, max_value=730, value=365, step=30,
+                                                help="ATR/ADX计算所需的历史数据天数")
+        
+        with col5:
             show_stop_loss = st.checkbox("显示止损线", value=True)
+    
+    # 买入点设置（用于止盈止损计算）
+    with st.expander("🎯 买入点设置（可选）", expanded=False):
+        st.markdown("**设置买入价后，止损线将基于买入价而非动态收盘价计算**")
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            use_entry_price = st.checkbox("使用固定买入价", value=False)
+        
+        with col2:
+            entry_price = st.number_input("买入价格", min_value=0.0, value=10.0, step=0.01, 
+                                         disabled=not use_entry_price) if use_entry_price else None
     
     if st.button("🔍 查询", type="primary"):
         if not symbol:
@@ -215,6 +231,18 @@ def render_stock_query():
             return
         
         with st.spinner("加载数据中..."):
+            # 计算需要获取的历史数据起始日期
+            from datetime import timedelta
+            history_start = (start_date - timedelta(days=indicator_lookback)).strftime("%Y-%m-%d")
+            
+            # 获取完整历史数据（用于准确计算指标）
+            df_full = ds.get_stock_daily(
+                symbol=symbol,
+                start_date=history_start,
+                end_date=end_date.strftime("%Y-%m-%d")
+            )
+            
+            # 获取显示区间数据
             df = ds.get_stock_daily(
                 symbol=symbol,
                 start_date=start_date.strftime("%Y-%m-%d"),
@@ -225,9 +253,28 @@ def render_stock_query():
             st.warning(f"未找到 {symbol} 的数据")
             return
         
-        # 计算技术指标
-        df['atr'] = calculate_atr(df, period=atr_period)
-        df['adx'], df['plus_di'], df['minus_di'] = calculate_adx(df, period=adx_period)
+        if df_full.empty:
+            st.warning(f"历史数据不足，无法准确计算指标")
+            df_full = df  # 降级使用显示区间数据
+        
+        # 计算技术指标（使用完整历史数据）
+        # 先用完整数据计算，再提取显示区间
+        atr_full = calculate_atr(df_full, period=atr_period)
+        adx_full, plus_di_full, minus_di_full = calculate_adx(df_full, period=adx_period)
+        
+        # 将完整计算结果映射到显示区间
+        df['atr'] = df['trade_date'].map(
+            dict(zip(df_full['trade_date'], atr_full))
+        )
+        df['adx'] = df['trade_date'].map(
+            dict(zip(df_full['trade_date'], adx_full))
+        )
+        df['plus_di'] = df['trade_date'].map(
+            dict(zip(df_full['trade_date'], plus_di_full))
+        )
+        df['minus_di'] = df['trade_date'].map(
+            dict(zip(df_full['trade_date'], minus_di_full))
+        )
         
         # 数据质量检查
         price_jump_pct = df['close'].pct_change().abs().max()
@@ -235,8 +282,11 @@ def render_stock_query():
             st.warning(f"⚠️ 检测到异常价格跳跃 ({price_jump_pct:.1%})，可能是数据混合问题。"
                       f"ATR/ADX 指标仅使用最近的连续数据计算。建议运行数据清理脚本。")
         
-        # 计算止损线
-        upper_stop, lower_stop = calculate_stop_loss_lines(df, atr_multiplier=atr_multiplier, atr_period=atr_period)
+        # 计算止损线（支持买入价）
+        actual_entry_price = entry_price if use_entry_price else None
+        upper_stop, lower_stop = calculate_stop_loss_lines(
+            df, atr_multiplier=atr_multiplier, atr_period=atr_period, entry_price=actual_entry_price
+        )
         df['upper_stop'] = upper_stop
         df['lower_stop'] = lower_stop
         
@@ -264,12 +314,25 @@ def render_stock_query():
             latest_close = df['close'].iloc[-1]
             latest_upper_stop = df['upper_stop'].iloc[-1]
             latest_lower_stop = df['lower_stop'].iloc[-1]
+            latest_atr_value = df['atr'].iloc[-1]
             
-            st.info(f"""
-            **🎯 当前止损线参考 (k={atr_multiplier})**  
-            - 做多止损: {latest_lower_stop:.2f} (距离收盘价 {abs(latest_close - latest_lower_stop):.2f}, {abs(latest_close - latest_lower_stop)/latest_close*100:.2f}%)  
-            - 做空止损: {latest_upper_stop:.2f} (距离收盘价 {abs(latest_upper_stop - latest_close):.2f}, {abs(latest_upper_stop - latest_close)/latest_close*100:.2f}%)
-            """)
+            if use_entry_price and entry_price:
+                # 基于买入价的止损线
+                st.info(f"""
+                **🎯 基于买入价的止损线 (k={atr_multiplier})**  
+                - 买入价: {entry_price:.2f}  
+                - 当前ATR: {latest_atr_value:.2f}  
+                - 做多止损: {latest_lower_stop:.2f} (距离买入价 {abs(entry_price - latest_lower_stop):.2f}, {abs(entry_price - latest_lower_stop)/entry_price*100:.2f}%)  
+                - 做多止盈: {latest_upper_stop:.2f} (距离买入价 {abs(latest_upper_stop - entry_price):.2f}, {abs(latest_upper_stop - entry_price)/entry_price*100:.2f}%)  
+                - 当前收盘: {latest_close:.2f} (盈亏 {((latest_close - entry_price)/entry_price*100):+.2f}%)
+                """)
+            else:
+                # 基于收盘价的动态止损线
+                st.info(f"""
+                **🎯 当前止损线参考 (k={atr_multiplier})**  
+                - 做多止损: {latest_lower_stop:.2f} (距离收盘价 {abs(latest_close - latest_lower_stop):.2f}, {abs(latest_close - latest_lower_stop)/latest_close*100:.2f}%)  
+                - 做空止损: {latest_upper_stop:.2f} (距离收盘价 {abs(latest_upper_stop - latest_close):.2f}, {abs(latest_upper_stop - latest_close)/latest_close*100:.2f}%)
+                """)
         
         # K线图
         st.markdown("---")
@@ -300,6 +363,23 @@ def render_stock_query():
         
         # 止损线
         if show_stop_loss:
+            # 买入价线（如果设置了）
+            try:
+                if use_entry_price and entry_price:
+                    fig.add_trace(
+                        go.Scatter(
+                            x=df["trade_date"],
+                            y=[entry_price] * len(df),
+                            mode='lines',
+                            name=f'买入价: {entry_price:.2f}',
+                            line=dict(color='#ffd700', width=2, dash='solid'),
+                            opacity=0.8
+                        ),
+                        row=1, col=1
+                    )
+            except NameError:
+                pass  # ETF页面可能没有use_entry_price变量
+            
             # 下止损线（做多止损）
             fig.add_trace(
                 go.Scatter(
@@ -419,11 +499,20 @@ def render_stock_query():
             - 交叉可能预示趋势转变
             
             **止损线设置**
-            - 做多止损线 = 收盘价 - k × ATR（红色虚线）
-            - 做空止损线 = 收盘价 + k × ATR（青色虚线）
+            - **动态模式**（未设置买入价）:
+              - 做多止损线 = 收盘价 - k × ATR（红色虚线）
+              - 做空止损线 = 收盘价 + k × ATR（青色虚线）
+            - **固定模式**（设置买入价后）:
+              - 止损线 = 买入价 - k × ATR（红色虚线）
+              - 止盈线 = 买入价 + k × ATR（青色虚线）
+              - 买入价用金色实线标识
             - k 值越大，止损距离越远，越不容易被扫
             - k 值越小，止损距离越近，风险控制越严格
             - 常用 k 值：1.5-3.0
+            
+            **指标计算说明**
+            - ATR/ADX使用独立的历史数据计算（默认365天）
+            - 确保指标准确性，不受查询时间范围限制
             """)
         
         # 数据表格
@@ -642,6 +731,23 @@ python scripts/update_etf_data.py
         
         # 止损线
         if show_stop_loss:
+            # 买入价线（如果设置了）
+            try:
+                if use_entry_price and entry_price:
+                    fig.add_trace(
+                        go.Scatter(
+                            x=df["trade_date"],
+                            y=[entry_price] * len(df),
+                            mode='lines',
+                            name=f'买入价: {entry_price:.2f}',
+                            line=dict(color='#ffd700', width=2, dash='solid'),
+                            opacity=0.8
+                        ),
+                        row=1, col=1
+                    )
+            except NameError:
+                pass  # ETF页面可能没有use_entry_price变量
+            
             # 下止损线（做多止损）
             fig.add_trace(
                 go.Scatter(
