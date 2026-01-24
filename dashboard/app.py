@@ -73,7 +73,7 @@ def render_sidebar():
     # 页面导航
     page = st.sidebar.radio(
         "选择页面",
-        ["🏠 首页", "📊 个股查询", "💎 ETF查询", "🔥 行情排行", "⚙️ 数据管理"]
+        ["🏠 首页", "📊 个股查询", "💎 ETF查询", "🔥 行情排行", "🎯 板块排名", "⚙️ 数据管理"]
     )
     
     return page
@@ -856,6 +856,305 @@ python scripts/update_etf_data.py --etf-codes 159920 513100
                 st.error(f"查询错误: {e}")
 
 
+def render_sector_ranking():
+    """板块排名页面"""
+    st.header("🎯 板块排名统计")
+    
+    ds = get_data_service()
+    
+    # 参数设置
+    with st.expander("⚙️ 参数设置", expanded=True):
+        col1, col2, col3 = st.columns(3)
+        
+        with col1:
+            days = st.slider("统计天数", min_value=3, max_value=20, value=5, step=1,
+                           help="统计最近N日的平均收益率")
+        
+        with col2:
+            adx_threshold = st.slider("ADX阈值", min_value=15.0, max_value=40.0, value=25.0, step=5.0,
+                                     help="ADX>阈值才被认为是强趋势股")
+        
+        with col3:
+            min_stocks = st.slider("最少股票数", min_value=5, max_value=30, value=10, step=5,
+                                  help="过滤股票数量太少的板块")
+    
+    # 选择板块类型
+    sector_type = st.radio(
+        "选择板块类型",
+        ["📈 行业板块", "🔥 概念板块", "📍 地域板块"],
+        horizontal=True
+    )
+    
+    # 生成按钮
+    if st.button("🚀 生成排名", type="primary"):
+        with st.spinner("计算板块排名中...（概念板块可能需要2-5分钟）"):
+            try:
+                if sector_type == "📈 行业板块":
+                    ranking = ds.get_industry_ranking(days=days, min_stocks=min(min_stocks, 5), 
+                                                     adx_threshold=adx_threshold)
+                    sector_col = "hy_name"
+                    sector_label = "行业"
+                elif sector_type == "🔥 概念板块":
+                    ranking = ds.get_concept_ranking(days=days, min_stocks=min_stocks, 
+                                                    adx_threshold=adx_threshold)
+                    sector_col = "concept_name"
+                    sector_label = "概念"
+                else:  # 地域板块
+                    ranking = ds.get_region_ranking(days=days, min_stocks=min(min_stocks, 5), 
+                                                   adx_threshold=adx_threshold)
+                    sector_col = "dy_name"
+                    sector_label = "地域"
+                
+                if ranking.empty:
+                    st.warning("未获取到排名数据，请先更新板块信息")
+                    st.code("python scripts/update_symbol_info.py", language="bash")
+                    return
+                
+                # 存储到 session_state
+                st.session_state['ranking'] = ranking
+                st.session_state['sector_col'] = sector_col
+                st.session_state['sector_label'] = sector_label
+                st.session_state['days'] = days
+                st.session_state['adx_threshold'] = adx_threshold
+                
+                st.success(f"✅ 排名生成完成！共 {len(ranking)} 个{sector_label}板块")
+                
+            except Exception as e:
+                st.error(f"生成失败: {e}")
+                import traceback
+                st.code(traceback.format_exc())
+                return
+    
+    # 显示结果
+    if 'ranking' in st.session_state and not st.session_state['ranking'].empty:
+        ranking = st.session_state['ranking']
+        sector_col = st.session_state['sector_col']
+        sector_label = st.session_state['sector_label']
+        days = st.session_state['days']
+        adx_threshold = st.session_state['adx_threshold']
+        
+        st.markdown("---")
+        
+        # 总览指标
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.metric(
+                "板块总数",
+                f"{len(ranking)}"
+            )
+        
+        with col2:
+            avg_return = ranking['avg_return'].mean()
+            st.metric(
+                "平均收益率",
+                f"{avg_return:.2f}%",
+                delta=None
+            )
+        
+        with col3:
+            total_strong = ranking['strong_trend_count'].sum()
+            st.metric(
+                "强趋势股总数",
+                f"{total_strong}"
+            )
+        
+        with col4:
+            strong_sectors = (ranking['strong_trend_count'] > 0).sum()
+            st.metric(
+                "有强趋势股的板块",
+                f"{strong_sectors}"
+            )
+        
+        # Tab 页面
+        tab1, tab2, tab3 = st.tabs(["📊 排名榜单", "📈 可视化分析", "🎯 强趋势股详情"])
+        
+        with tab1:
+            st.subheader(f"Top 20 {sector_label}板块排名")
+            
+            # 显示排名表格
+            display_df = ranking.head(20).copy()
+            display_df = display_df.drop(columns=['strong_stocks'])  # 移除详细列表
+            
+            st.dataframe(
+                display_df,
+                column_config={
+                    "rank": "排名",
+                    sector_col: f"{sector_label}名称",
+                    "stock_count": "股票数",
+                    "avg_return": st.column_config.NumberColumn("平均收益(%)", format="%.2f"),
+                    "strong_trend_count": f"强趋势股数(ADX>{adx_threshold})"
+                },
+                hide_index=True,
+                use_container_width=True
+            )
+            
+            # 下载按钮
+            csv = display_df.to_csv(index=False, encoding='utf-8-sig')
+            st.download_button(
+                label="📥 下载排名数据 (CSV)",
+                data=csv,
+                file_name=f"{sector_label}_ranking_{days}days.csv",
+                mime="text/csv"
+            )
+        
+        with tab2:
+            st.subheader("可视化分析")
+            
+            # 收益率分布图
+            fig_return = go.Figure()
+            
+            top_n = min(20, len(ranking))
+            plot_data = ranking.head(top_n)
+            
+            colors = ['#ff6b6b' if x > 0 else '#4ecdc4' for x in plot_data['avg_return']]
+            
+            fig_return.add_trace(go.Bar(
+                x=plot_data[sector_col],
+                y=plot_data['avg_return'],
+                marker_color=colors,
+                text=plot_data['avg_return'].apply(lambda x: f'{x:.2f}%'),
+                textposition='outside',
+                name='平均收益率'
+            ))
+            
+            fig_return.update_layout(
+                title=f"Top {top_n} {sector_label}板块收益率",
+                xaxis_title=sector_label,
+                yaxis_title="平均收益率 (%)",
+                template="plotly_dark",
+                height=500,
+                showlegend=False
+            )
+            
+            st.plotly_chart(fig_return, use_container_width=True)
+            
+            # 强趋势股分布图
+            st.markdown("---")
+            
+            fig_strong = go.Figure()
+            
+            plot_data_strong = ranking[ranking['strong_trend_count'] > 0].head(15)
+            
+            if not plot_data_strong.empty:
+                fig_strong.add_trace(go.Bar(
+                    x=plot_data_strong[sector_col],
+                    y=plot_data_strong['strong_trend_count'],
+                    marker_color='#ab47bc',
+                    text=plot_data_strong['strong_trend_count'],
+                    textposition='outside',
+                    name='强趋势股数量'
+                ))
+                
+                fig_strong.update_layout(
+                    title=f"各{sector_label}强趋势股数量分布 (Top 15)",
+                    xaxis_title=sector_label,
+                    yaxis_title=f"强趋势股数量 (ADX>{adx_threshold})",
+                    template="plotly_dark",
+                    height=500,
+                    showlegend=False
+                )
+                
+                st.plotly_chart(fig_strong, use_container_width=True)
+            else:
+                st.info(f"当前参数下暂无强趋势股，可以降低 ADX 阈值")
+        
+        with tab3:
+            st.subheader("强趋势股详情")
+            
+            # 选择板块
+            sector_options = ranking[ranking['strong_trend_count'] > 0][sector_col].tolist()
+            
+            if not sector_options:
+                st.warning(f"当前参数下暂无强趋势股，请降低 ADX 阈值")
+                return
+            
+            selected_sector = st.selectbox(
+                f"选择{sector_label}板块",
+                sector_options,
+                index=0
+            )
+            
+            # 获取该板块的数据
+            sector_data = ranking[ranking[sector_col] == selected_sector].iloc[0]
+            
+            # 显示板块信息
+            col1, col2, col3 = st.columns(3)
+            
+            with col1:
+                st.metric("排名", f"#{sector_data['rank']}")
+            
+            with col2:
+                st.metric("平均收益率", f"{sector_data['avg_return']:.2f}%")
+            
+            with col3:
+                st.metric("强趋势股数量", sector_data['strong_trend_count'])
+            
+            # 显示强趋势股列表
+            st.markdown("---")
+            st.markdown(f"### 🎯 {selected_sector} - 强趋势股列表")
+            
+            if sector_data['strong_stocks']:
+                strong_stocks_df = pd.DataFrame(sector_data['strong_stocks'])
+                
+                # 添加股票名称
+                strong_stocks_df['name'] = strong_stocks_df['symbol'].apply(
+                    lambda x: ds.get_symbol_info(x).get('name', x) if ds.get_symbol_info(x) else x
+                )
+                
+                # 重新排列列顺序
+                strong_stocks_df = strong_stocks_df[['symbol', 'name', 'return', 'adx']]
+                
+                st.dataframe(
+                    strong_stocks_df,
+                    column_config={
+                        "symbol": "股票代码",
+                        "name": "股票名称",
+                        "return": st.column_config.NumberColumn("收益率(%)", format="%.2f"),
+                        "adx": st.column_config.NumberColumn("ADX", format="%.2f")
+                    },
+                    hide_index=True,
+                    use_container_width=True
+                )
+                
+                # 可视化
+                fig_stocks = go.Figure()
+                
+                fig_stocks.add_trace(go.Scatter(
+                    x=strong_stocks_df['adx'],
+                    y=strong_stocks_df['return'],
+                    mode='markers+text',
+                    marker=dict(
+                        size=12,
+                        color=strong_stocks_df['return'],
+                        colorscale='RdYlGn',
+                        showscale=True,
+                        colorbar=dict(title="收益率(%)")
+                    ),
+                    text=strong_stocks_df['symbol'],
+                    textposition='top center',
+                    name='强趋势股'
+                ))
+                
+                fig_stocks.update_layout(
+                    title=f"{selected_sector} 强趋势股分布图",
+                    xaxis_title="ADX",
+                    yaxis_title="收益率 (%)",
+                    template="plotly_dark",
+                    height=500
+                )
+                
+                # 添加参考线
+                fig_stocks.add_vline(x=adx_threshold, line_dash="dash", 
+                                   line_color="gray", opacity=0.5)
+                fig_stocks.add_hline(y=0, line_dash="dash", 
+                                   line_color="gray", opacity=0.5)
+                
+                st.plotly_chart(fig_stocks, use_container_width=True)
+            else:
+                st.info("该板块暂无强趋势股")
+
+
 def main():
     """主函数"""
     page = render_sidebar()
@@ -868,6 +1167,8 @@ def main():
         render_etf_query()
     elif page == "🔥 行情排行":
         render_rankings()
+    elif page == "🎯 板块排名":
+        render_sector_ranking()
     elif page == "⚙️ 数据管理":
         render_data_management()
 

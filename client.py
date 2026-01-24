@@ -179,6 +179,193 @@ class QuantDataClient:
         stats = self.ds.get_data_stats()
         return (stats.get("min_date"), stats.get("max_date"))
     
+    # ==================== 板块信息查询 ====================
+    
+    def get_symbol_info(self, symbol: str) -> Optional[dict]:
+        """
+        获取股票基本信息（包括板块）
+        
+        Args:
+            symbol: 股票代码
+            
+        Returns:
+            包含板块信息的字典，字段包括：
+            - symbol: 股票代码
+            - name: 股票名称
+            - market: 市场 (SH/SZ)
+            - hy_code: 行业代码
+            - hy_name: 行业名称
+            - gn_codes: 概念代码（多个用逗号分隔）
+            - gn_names: 概念名称（多个用逗号分隔）
+            - dy_code: 地域代码
+            - dy_name: 地域名称
+            
+        Example:
+            info = client.get_symbol_info("600839")
+            print(f"行业: {info['hy_name']}")
+            print(f"概念: {info['gn_names']}")
+            print(f"地域: {info['dy_name']}")
+        """
+        return self.ds.get_symbol_info(symbol)
+    
+    def get_symbols_by_industry(self, industry_name: str) -> List[str]:
+        """
+        获取指定行业的所有股票代码
+        
+        Args:
+            industry_name: 行业名称（支持模糊匹配）
+            
+        Example:
+            symbols = client.get_symbols_by_industry("银行")
+        """
+        return self.ds.get_symbols_by_industry(industry_name)
+    
+    def get_symbols_by_concept(self, concept_name: str) -> List[str]:
+        """
+        获取指定概念的所有股票代码
+        
+        Args:
+            concept_name: 概念名称（支持模糊匹配）
+            
+        Example:
+            symbols = client.get_symbols_by_concept("新能源")
+        """
+        return self.ds.get_symbols_by_concept(concept_name)
+    
+    def get_symbols_by_region(self, region_name: str) -> List[str]:
+        """
+        获取指定地域的所有股票代码
+        
+        Args:
+            region_name: 地域名称（支持模糊匹配）
+            
+        Example:
+            symbols = client.get_symbols_by_region("浙江")
+        """
+        return self.ds.get_symbols_by_region(region_name)
+    
+    def get_all_industries(self) -> pd.DataFrame:
+        """
+        获取所有行业板块列表
+        
+        Returns:
+            DataFrame with columns: [hy_code, hy_name, stock_count]
+            
+        Example:
+            industries = client.get_all_industries()
+            print(industries.head())
+        """
+        return self.ds.get_all_industries()
+    
+    def get_all_concepts(self) -> pd.DataFrame:
+        """
+        获取所有概念板块列表
+        
+        Returns:
+            DataFrame with columns: [concept_name, stock_count]
+            
+        Example:
+            concepts = client.get_all_concepts()
+            print(concepts.head(20))
+        """
+        return self.ds.get_all_concepts()
+    
+    def get_all_regions(self) -> pd.DataFrame:
+        """
+        获取所有地域板块列表
+        
+        Returns:
+            DataFrame with columns: [dy_code, dy_name, stock_count]
+            
+        Example:
+            regions = client.get_all_regions()
+            print(regions.head())
+        """
+        return self.ds.get_all_regions()
+    
+    # ==================== 板块排名统计 ====================
+    
+    def get_industry_ranking(
+        self,
+        days: int = 5,
+        min_stocks: int = 5,
+        adx_threshold: float = 25.0
+    ) -> pd.DataFrame:
+        """
+        获取行业板块排名（按最近N日平均收益率）
+        
+        Args:
+            days: 统计天数
+            min_stocks: 最少股票数量（过滤小板块）
+            adx_threshold: ADX阈值，用于筛选强趋势股
+            
+        Returns:
+            DataFrame with columns: [rank, hy_name, stock_count, avg_return,
+                                    strong_trend_count, strong_stocks]
+            
+        Example:
+            # 获取最近5日行业板块排名
+            ranking = client.get_industry_ranking(days=5)
+            print(ranking.head(10))
+            
+            # 查看排名第一的板块的强趋势股
+            top_sector = ranking.iloc[0]
+            print(f"最强板块: {top_sector['hy_name']}")
+            print(f"平均收益: {top_sector['avg_return']}%")
+            print(f"强趋势股: {top_sector['strong_stocks']}")
+        """
+        return self.ds.get_industry_ranking(days, min_stocks, adx_threshold)
+    
+    def get_concept_ranking(
+        self,
+        days: int = 5,
+        min_stocks: int = 10,
+        adx_threshold: float = 25.0
+    ) -> pd.DataFrame:
+        """
+        获取概念板块排名（按最近N日平均收益率）
+        
+        Args:
+            days: 统计天数
+            min_stocks: 最少股票数量（过滤小概念）
+            adx_threshold: ADX阈值，用于筛选强趋势股
+            
+        Returns:
+            DataFrame with columns: [rank, concept_name, stock_count, avg_return,
+                                    strong_trend_count, strong_stocks]
+            
+        Example:
+            # 获取最近3日概念板块排名
+            ranking = client.get_concept_ranking(days=3, min_stocks=20)
+            print(ranking.head(20))
+        """
+        return self.ds.get_concept_ranking(days, min_stocks, adx_threshold)
+    
+    def get_region_ranking(
+        self,
+        days: int = 5,
+        min_stocks: int = 5,
+        adx_threshold: float = 25.0
+    ) -> pd.DataFrame:
+        """
+        获取地域板块排名（按最近N日平均收益率）
+        
+        Args:
+            days: 统计天数
+            min_stocks: 最少股票数量（过滤小地域）
+            adx_threshold: ADX阈值，用于筛选强趋势股
+            
+        Returns:
+            DataFrame with columns: [rank, dy_name, stock_count, avg_return,
+                                    strong_trend_count, strong_stocks]
+            
+        Example:
+            # 获取最近5日地域板块排名
+            ranking = client.get_region_ranking(days=5)
+            print(ranking.head(10))
+        """
+        return self.ds.get_region_ranking(days, min_stocks, adx_threshold)
+    
     # ==================== SQL 查询（高级）====================
     
     def query(self, sql: str) -> pd.DataFrame:

@@ -57,6 +57,14 @@ streamlit run dashboard/app.py
 
 访问：http://localhost:8501
 
+**功能页面**：
+- 🏠 首页 - 市场概览、涨跌幅榜
+- 📊 个股查询 - K线图、技术指标
+- 💎 ETF查询 - ETF数据分析
+- 🔥 行情排行 - 涨跌幅/成交额排行
+- 🎯 板块排名 - **行业/概念/地域板块排名 + 强趋势股**
+- ⚙️ 数据管理 - 数据统计、SQL查询
+
 ## 架构
 
 ```
@@ -81,6 +89,9 @@ streamlit run dashboard/app.py
 | ETF 数据 | `get_etf_price(symbol, start, end)` | ETF 日线 |
 | 最新价格 | `get_latest_price(symbol)` | 最新收盘价 |
 | 股票池 | `get_universe(min_amount)` | 流动性筛选 |
+| 板块信息 | `get_symbol_info(symbol)` | 行业/概念/地域 |
+| 板块成分股 | `get_symbols_by_industry(name)` | 指定板块的股票 |
+| 板块排名 | `get_industry_ranking(days)` | 强势板块+ADX强趋势股 |
 | SQL 查询 | `query(sql)` | 自定义查询 |
 
 ### 2. 数据更新
@@ -89,6 +100,8 @@ streamlit run dashboard/app.py
 |------|------|------|
 | `update_offline_data.py` | 股票数据更新 | 每日 |
 | `update_etf_data.py` | ETF 数据更新 | 每日 |
+| `update_symbol_info.py` | 板块信息更新 | 每周 |
+| `generate_sector_report.py` | 板块排名报告 | 每日 |
 | `backup_database.py` | 备份管理 | 每周 |
 
 ### 3. 技术指标
@@ -260,6 +273,42 @@ cerebro = bt.Cerebro()
 cerebro.adddata(data)
 cerebro.addstrategy(MyStrategy)
 cerebro.run()
+```
+
+### 板块分析
+
+```python
+from client import get_client
+
+client = get_client()
+
+# 查询股票的板块信息（包含财务指标）
+info = client.get_symbol_info("600839")
+print(f"行业: {info['hy']}")
+print(f"概念: {info['gn']}")
+print(f"地域: {info['dy']}")
+print(f"ROE: {info.get('roe')}%")
+print(f"总市值: {info.get('tmcap')}")
+
+# 获取指定板块的成分股
+bank_stocks = client.get_symbols_by_industry("银行")
+ai_stocks = client.get_symbols_by_concept("人工智能")
+zhejiang_stocks = client.get_symbols_by_region("浙江")
+
+# 查看所有板块
+industries = client.get_all_industries()  # 行业板块
+concepts = client.get_all_concepts()      # 概念板块
+regions = client.get_all_regions()        # 地域板块
+
+# 板块排名（最近5日）
+industry_ranking = client.get_industry_ranking(days=5)
+concept_ranking = client.get_concept_ranking(days=5)
+region_ranking = client.get_region_ranking(days=5)
+
+# 获取强势板块的ADX强趋势股
+top_sector = industry_ranking.iloc[0]
+print(f"最强行业: {top_sector['hy_name']}, 收益: {top_sector['avg_return']}%")
+print(f"强趋势股: {top_sector['strong_stocks']}")
 ```
 
 ### 多因子选股

@@ -392,6 +392,434 @@ class DataService:
         
         return stats
     
+    # ==================== 板块信息查询 ====================
+    
+    def get_symbol_info(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """
+        获取股票基本信息（包括板块）
+        
+        Args:
+            symbol: 股票代码
+            
+        Returns:
+            包含板块信息的字典
+        """
+        sql = f"""
+        SELECT *
+        FROM v_symbol_info
+        WHERE symbol = '{symbol}'
+        """
+        
+        df = self.storage.query(sql)
+        if df.empty:
+            return None
+        
+        row = df.iloc[0]
+        return {
+            "symbol": row["symbol"],
+            "name": row.get("name"),
+            "market": row.get("market"),
+            "hy_code": row.get("hy_code"),
+            "hy_name": row.get("hy_name"),
+            "gn_codes": row.get("gn_codes"),
+            "gn_names": row.get("gn_names"),
+            "dy_code": row.get("dy_code"),
+            "dy_name": row.get("dy_name"),
+        }
+    
+    def get_symbols_by_industry(self, industry_name: str) -> List[str]:
+        """
+        获取指定行业的所有股票代码
+        
+        Args:
+            industry_name: 行业名称（如"银行"）
+        """
+        # 兼容 hy 和 hy_name 字段
+        sql = f"""
+        SELECT symbol
+        FROM v_symbol_info
+        WHERE (hy LIKE '%{industry_name}%' OR hy_name LIKE '%{industry_name}%')
+        ORDER BY symbol
+        """
+        
+        result = self.storage.query(sql)
+        return result["symbol"].tolist() if not result.empty else []
+    
+    def get_symbols_by_concept(self, concept_name: str) -> List[str]:
+        """
+        获取指定概念的所有股票代码
+        
+        Args:
+            concept_name: 概念名称（如"新能源"）
+        """
+        # 兼容 gn 和 gn_names 字段
+        sql = f"""
+        SELECT symbol
+        FROM v_symbol_info
+        WHERE (gn LIKE '%{concept_name}%' OR gn_names LIKE '%{concept_name}%')
+        ORDER BY symbol
+        """
+        
+        result = self.storage.query(sql)
+        return result["symbol"].tolist() if not result.empty else []
+    
+    def get_symbols_by_region(self, region_name: str) -> List[str]:
+        """
+        获取指定地域的所有股票代码
+        
+        Args:
+            region_name: 地域名称（如"浙江"）
+        """
+        # 兼容 dy 和 dy_name 字段
+        sql = f"""
+        SELECT symbol
+        FROM v_symbol_info
+        WHERE (dy LIKE '%{region_name}%' OR dy_name LIKE '%{region_name}%')
+        ORDER BY symbol
+        """
+        
+        result = self.storage.query(sql)
+        return result["symbol"].tolist() if not result.empty else []
+    
+    def get_all_industries(self) -> pd.DataFrame:
+        """
+        获取所有行业板块列表
+        
+        Returns:
+            DataFrame with columns: [hy_name, stock_count]
+        """
+        # 使用 COALESCE 兼容 hy 和 hy_name 字段
+        sql = """
+        SELECT 
+            COALESCE(hy, hy_name) as hy_name,
+            COUNT(*) as stock_count
+        FROM v_symbol_info
+        WHERE COALESCE(hy, hy_name) IS NOT NULL 
+          AND COALESCE(hy, hy_name) != ''
+        GROUP BY COALESCE(hy, hy_name)
+        ORDER BY stock_count DESC
+        """
+        
+        return self.storage.query(sql)
+    
+    def get_all_concepts(self) -> pd.DataFrame:
+        """
+        获取所有概念板块列表（需要解析逗号分隔的概念）
+        
+        Returns:
+            DataFrame with columns: [concept_name, stock_count]
+        """
+        # 兼容 gn 和 gn_names 字段
+        sql = """
+        SELECT COALESCE(gn, gn_names) as concepts
+        FROM v_symbol_info
+        WHERE COALESCE(gn, gn_names) IS NOT NULL
+          AND COALESCE(gn, gn_names) != ''
+        """
+        
+        df = self.storage.query(sql)
+        if df.empty:
+            return pd.DataFrame(columns=["concept_name", "stock_count"])
+        
+        # 解析逗号分隔的概念
+        all_concepts = []
+        for concepts_str in df["concepts"]:
+            if pd.notna(concepts_str) and str(concepts_str) not in ['None', '']:
+                all_concepts.extend(str(concepts_str).split(','))
+        
+        # 统计每个概念的股票数
+        from collections import Counter
+        concept_counts = Counter(all_concepts)
+        
+        result = pd.DataFrame([
+            {"concept_name": name.strip(), "stock_count": count}
+            for name, count in concept_counts.most_common()
+            if name.strip()  # 过滤空字符串
+        ])
+        
+        return result
+    
+    def get_all_regions(self) -> pd.DataFrame:
+        """
+        获取所有地域板块列表
+        
+        Returns:
+            DataFrame with columns: [dy_name, stock_count]
+        """
+        # 使用 COALESCE 兼容 dy 和 dy_name 字段
+        sql = """
+        SELECT 
+            COALESCE(dy, dy_name) as dy_name,
+            COUNT(*) as stock_count
+        FROM v_symbol_info
+        WHERE COALESCE(dy, dy_name) IS NOT NULL
+          AND COALESCE(dy, dy_name) != ''
+        GROUP BY COALESCE(dy, dy_name)
+        ORDER BY stock_count DESC
+        """
+        
+        return self.storage.query(sql)
+    
+    # ==================== 板块排名统计 ====================
+    
+    def get_industry_ranking(
+        self,
+        days: int = 5,
+        min_stocks: int = 5,
+        adx_threshold: float = 25.0
+    ) -> pd.DataFrame:
+        """
+        获取行业板块排名（按平均收益率）
+        
+        Args:
+            days: 统计天数
+            min_stocks: 最少股票数量（过滤小板块）
+            adx_threshold: ADX阈值，用于筛选强趋势股
+            
+        Returns:
+            DataFrame with columns: [hy_name, stock_count, avg_return, 
+                                    strong_trend_count, strong_stocks]
+        """
+        return self._get_sector_ranking(
+            sector_field='hy',
+            days=days,
+            min_stocks=min_stocks,
+            adx_threshold=adx_threshold
+        )
+    
+    def get_concept_ranking(
+        self,
+        days: int = 5,
+        min_stocks: int = 10,
+        adx_threshold: float = 25.0
+    ) -> pd.DataFrame:
+        """
+        获取概念板块排名（按平均收益率）
+        
+        Args:
+            days: 统计天数
+            min_stocks: 最少股票数量（过滤小概念）
+            adx_threshold: ADX阈值，用于筛选强趋势股
+            
+        Returns:
+            DataFrame with columns: [concept_name, stock_count, avg_return,
+                                    strong_trend_count, strong_stocks]
+        """
+        # 概念板块需要特殊处理（一只股票可能属于多个概念）
+        from datetime import datetime, timedelta
+        
+        latest_date = self.storage.get_latest_date()
+        if not latest_date:
+            return pd.DataFrame()
+        
+        start_date = (datetime.strptime(latest_date, '%Y-%m-%d') - timedelta(days=days)).strftime('%Y-%m-%d')
+        
+        # 获取所有概念
+        concepts_df = self.get_all_concepts()
+        if concepts_df.empty:
+            return pd.DataFrame()
+        
+        results = []
+        for _, row in concepts_df.iterrows():
+            concept_name = row['concept_name']
+            
+            # 获取该概念的股票
+            symbols = self.get_symbols_by_concept(concept_name)
+            if len(symbols) < min_stocks:
+                continue
+            
+            # 计算板块收益
+            sector_data = self._calculate_sector_performance(
+                symbols, start_date, latest_date, adx_threshold
+            )
+            
+            if sector_data:
+                results.append({
+                    'concept_name': concept_name,
+                    'stock_count': len(symbols),
+                    'avg_return': sector_data['avg_return'],
+                    'strong_trend_count': sector_data['strong_trend_count'],
+                    'strong_stocks': sector_data['strong_stocks']
+                })
+        
+        if not results:
+            return pd.DataFrame()
+        
+        df = pd.DataFrame(results)
+        df = df.sort_values('avg_return', ascending=False)
+        df['rank'] = range(1, len(df) + 1)
+        
+        return df
+    
+    def get_region_ranking(
+        self,
+        days: int = 5,
+        min_stocks: int = 5,
+        adx_threshold: float = 25.0
+    ) -> pd.DataFrame:
+        """
+        获取地域板块排名（按平均收益率）
+        
+        Args:
+            days: 统计天数
+            min_stocks: 最少股票数量（过滤小地域）
+            adx_threshold: ADX阈值，用于筛选强趋势股
+            
+        Returns:
+            DataFrame with columns: [dy_name, stock_count, avg_return,
+                                    strong_trend_count, strong_stocks]
+        """
+        return self._get_sector_ranking(
+            sector_field='dy',
+            days=days,
+            min_stocks=min_stocks,
+            adx_threshold=adx_threshold
+        )
+    
+    def _get_sector_ranking(
+        self,
+        sector_field: str,
+        days: int,
+        min_stocks: int,
+        adx_threshold: float
+    ) -> pd.DataFrame:
+        """
+        通用板块排名方法
+        
+        Args:
+            sector_field: 板块字段名 ('hy', 'dy')
+            days: 统计天数
+            min_stocks: 最少股票数量
+            adx_threshold: ADX阈值
+        """
+        from datetime import datetime, timedelta
+        
+        latest_date = self.storage.get_latest_date()
+        if not latest_date:
+            return pd.DataFrame()
+        
+        start_date = (datetime.strptime(latest_date, '%Y-%m-%d') - timedelta(days=days)).strftime('%Y-%m-%d')
+        
+        # 获取所有板块
+        if sector_field == 'hy':
+            sectors_df = self.get_all_industries()
+            sector_name_col = 'hy_name'
+        elif sector_field == 'dy':
+            sectors_df = self.get_all_regions()
+            sector_name_col = 'dy_name'
+        else:
+            return pd.DataFrame()
+        
+        if sectors_df.empty:
+            return pd.DataFrame()
+        
+        results = []
+        for _, row in sectors_df.iterrows():
+            sector_name = row[sector_name_col]
+            
+            # 获取板块的股票列表
+            if sector_field == 'hy':
+                symbols = self.get_symbols_by_industry(sector_name)
+            else:
+                symbols = self.get_symbols_by_region(sector_name)
+            
+            if len(symbols) < min_stocks:
+                continue
+            
+            # 计算板块收益和强趋势股
+            sector_data = self._calculate_sector_performance(
+                symbols, start_date, latest_date, adx_threshold
+            )
+            
+            if sector_data:
+                results.append({
+                    sector_name_col: sector_name,
+                    'stock_count': len(symbols),
+                    'avg_return': sector_data['avg_return'],
+                    'strong_trend_count': sector_data['strong_trend_count'],
+                    'strong_stocks': sector_data['strong_stocks']
+                })
+        
+        if not results:
+            return pd.DataFrame()
+        
+        df = pd.DataFrame(results)
+        df = df.sort_values('avg_return', ascending=False)
+        df['rank'] = range(1, len(df) + 1)
+        
+        # 调整列顺序
+        cols = ['rank', sector_name_col, 'stock_count', 'avg_return', 'strong_trend_count', 'strong_stocks']
+        df = df[cols]
+        
+        return df
+    
+    def _calculate_sector_performance(
+        self,
+        symbols: List[str],
+        start_date: str,
+        end_date: str,
+        adx_threshold: float
+    ) -> Optional[Dict[str, Any]]:
+        """
+        计算板块表现和强趋势股
+        
+        Args:
+            symbols: 股票代码列表
+            start_date: 开始日期
+            end_date: 结束日期
+            adx_threshold: ADX阈值
+            
+        Returns:
+            包含板块表现数据的字典
+        """
+        from core.indicators import calculate_adx
+        
+        returns = []
+        strong_stocks = []
+        
+        for symbol in symbols[:100]:  # 限制数量，避免太慢
+            # 获取价格数据
+            df = self.get_stock_daily(symbol, start_date, end_date, limit=100)
+            
+            if df.empty or len(df) < 2:
+                continue
+            
+            # 计算收益率
+            first_close = df.iloc[0]['close']
+            last_close = df.iloc[-1]['close']
+            
+            if first_close > 0:
+                ret = (last_close / first_close - 1) * 100
+                returns.append(ret)
+                
+                # 计算ADX
+                if len(df) >= 14:
+                    try:
+                        adx, plus_di, minus_di = calculate_adx(df, period=14)
+                        latest_adx = adx.iloc[-1] if not adx.empty else 0
+                        
+                        # 判断是否强趋势
+                        if latest_adx >= adx_threshold:
+                            strong_stocks.append({
+                                'symbol': symbol,
+                                'return': round(ret, 2),
+                                'adx': round(latest_adx, 2)
+                            })
+                    except:
+                        pass
+        
+        if not returns:
+            return None
+        
+        # 按ADX降序排序
+        strong_stocks.sort(key=lambda x: x['adx'], reverse=True)
+        
+        return {
+            'avg_return': round(sum(returns) / len(returns), 2),
+            'strong_trend_count': len(strong_stocks),
+            'strong_stocks': strong_stocks[:10]  # 只保留前10只
+        }
+    
     # ==================== 辅助方法 ====================
     
     @staticmethod

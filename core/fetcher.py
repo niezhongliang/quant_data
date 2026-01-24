@@ -352,3 +352,134 @@ class DataFetcher:
         """判断是否为交易日"""
         calendar = self.get_trade_calendar(date, date)
         return len(calendar) > 0
+    
+    # ==================== 板块数据（VVTR API）====================
+    
+    def get_stock_basic_info_vvtr(self, symbols: List[str] = None) -> pd.DataFrame:
+        """
+        通过 VVTR API 获取股票基础信息（包括板块信息）
+        
+        Args:
+            symbols: 股票代码列表，None 表示获取全部
+            
+        Returns:
+            DataFrame with columns: [symbol, name, exchange, bk, hy, gn, dy, 
+                                    roe, tshares, fshares, fmcap, tmcap, ldate]
+        """
+        import http.client
+        import json
+        import urllib.parse
+        
+        api_key = "86375148-6d6e-49d7-ba2d-f5cd2942ec77"
+        
+        try:
+            # 如果没有指定股票代码，使用 * 获取全部
+            if symbols is None or len(symbols) == 0:
+                symbols_param = "*"
+                logger.info("获取全部股票基础信息...")
+            else:
+                symbols_param = ",".join(symbols)
+                logger.info(f"获取 {len(symbols)} 只股票基础信息...")
+            
+            # 构建请求
+            params = {
+                "symbols": symbols_param,
+                "apiKey": api_key
+            }
+            
+            conn = http.client.HTTPSConnection("rest.vvtr.com")
+            path = f"/v1/stock/a/basic?{urllib.parse.urlencode(params)}"
+            
+            conn.request("GET", path)
+            res = conn.getresponse()
+            data = res.read()
+            
+            if res.status != 200:
+                logger.error(f"VVTR API 请求失败: {res.status}")
+                return pd.DataFrame()
+            
+            # 解析 JSON
+            json_data = json.loads(data.decode("utf-8"))
+            
+            if json_data.get("code") != 200:
+                logger.error(f"VVTR API 返回错误: {json_data.get('msg')}")
+                return pd.DataFrame()
+            
+            records = json_data.get("data", [])
+            if not records:
+                logger.warning("VVTR API 返回空数据")
+                return pd.DataFrame()
+            
+            # 转换为 DataFrame
+            df = pd.DataFrame(records)
+            
+            # 确保股票代码为6位
+            df['symbol'] = df['symbol'].astype(str).str.zfill(6)
+            
+            logger.info(f"获取到 {len(df)} 只股票的基础信息")
+            return df
+            
+        except Exception as e:
+            logger.error(f"获取股票基础信息失败: {e}")
+            import traceback
+            traceback.print_exc()
+            return pd.DataFrame()
+    
+    def get_all_symbol_info(self) -> pd.DataFrame:
+        """
+        获取所有股票的基本信息（包括板块信息）
+        使用 VVTR API 一次性获取所有数据
+        
+        Returns:
+            DataFrame with columns: [symbol, name, market, hy, gn, dy, 
+                                    exchange, bk, roe, tshares, fshares, 
+                                    fmcap, tmcap, ldate]
+        """
+        logger.info("开始从 VVTR API 获取股票基本信息...")
+        
+        # 使用 VVTR API 获取全部股票信息
+        df = self.get_stock_basic_info_vvtr(symbols=None)
+        
+        if df.empty:
+            logger.warning("未获取到任何股票信息")
+            return pd.DataFrame()
+        
+        # 标准化字段名
+        # VVTR 返回的字段：symbol, name, exchange, bk, hy, gn, dy, roe, tshares, fshares, fmcap, tmcap, ldate
+        # 我们需要添加 market 字段以保持兼容
+        
+        # 根据 exchange 字段生成 market
+        def exchange_to_market(exchange):
+            """将 exchange 转换为 market (SH/SZ/BJ)"""
+            if exchange == '1':
+                return 'SZ'  # 深圳
+            elif exchange == '2':
+                return 'SH'  # 上海
+            elif exchange == '3':
+                return 'BJ'  # 北京
+            return 'OTHER'
+        
+        if 'exchange' in df.columns:
+            df['market'] = df['exchange'].apply(exchange_to_market)
+        else:
+            # 如果没有 exchange 字段，从股票代码判断
+            def symbol_to_market(symbol):
+                if symbol.startswith(('00', '30')):
+                    return 'SZ'
+                elif symbol.startswith(('60', '68')):
+                    return 'SH'
+                elif symbol.startswith('8') or symbol.startswith('4'):
+                    return 'BJ'
+                return 'OTHER'
+            df['market'] = df['symbol'].apply(symbol_to_market)
+        
+        # 为了兼容性，保留 hy_name, gn_names, dy_name 字段
+        if 'hy' in df.columns:
+            df['hy_name'] = df['hy']
+        if 'gn' in df.columns:
+            df['gn_names'] = df['gn']
+        if 'dy' in df.columns:
+            df['dy_name'] = df['dy']
+        
+        logger.info(f"股票基本信息获取完成: {len(df)} 只股票")
+        return df
